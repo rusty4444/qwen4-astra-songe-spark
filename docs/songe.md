@@ -23,7 +23,8 @@ contained seven Inkling/vLLM/SGLang interoperability files. The first recipe pat
 omitted those prerequisite changes and did not apply to official upstream. This
 revision replaces it with a complete diff, including the helper and regression
 tests, rather than just changing contexts. See [exact baseline delta](../songe/baseline-delta.md).
-The final reviewed implementation is `cf09cb8`; these two short identifiers are
+The final reviewed implementation is `f154adb` (full source pin
+`f154adb46b6cf38b8e537e309dd6c26fe779023c`); the short identifiers are
 local provenance, **not upstream commits to fetch**. No raw private Git history
 is distributed.
 
@@ -154,6 +155,17 @@ estimate says both fit. A persisted recovery marker and deterministic scoped
 container cleanup fence inference restoration; errors remain operational failures,
 not safety guarantees proven by CPU tests.
 
+The final source refresh includes two fixes after `cf09cb8`: native-container
+memory attribution (`ba09d62`) and scoped inference start-limit recovery
+(`f154adb`). The scheduler binds the existing, unchanged memory guard to the
+verified Docker worker PID, not the Docker client PID; image/user identity and a
+bounded PID lookup fail closed, while lifecycle/control still follow the client.
+After trainer cleanup, inference restoration checks this specific user unit's
+Result and resets only that unit if it reports `start-limit-hit`, then starts
+and checks it. It does not relax restart policy or reset unrelated units.
+Included fake-container regressions exercise these contracts. Native GPU
+training and live recovery acceptance remain PENDING with the integration owner.
+
 Before declaring automatic learning operational, collect private real receipts:
 
 - Normal scheduler calibration, then a real finite training cycle, nonzero finite
@@ -192,9 +204,10 @@ cd "$SONGE_SOURCE"
 PYTHONPATH=src python -m pytest -o addopts='' --basetemp=.test-tmp tests/test_qwen4_astra.py
 ```
 
-The corrected official-upstream application passed 31 targeted Qwen4/Inkling/
+The refreshed official-upstream application passed 35 targeted Qwen4/Inkling/
 SGLang CPU tests in the existing source-test environment. The integration handoff
-separately reported 160 selected CPU passes; public recipe CI does
+separately reported 164 selected CPU passes on the final source; this publication
+refresh did not rerun that larger selection. Public recipe CI does
 not reproduce that source dependency environment. Three pre-existing generic
 Torch backend failures were reported on the unchanged snapshot (resume callback
 arity and a waiting fixture without iterations); do not count those as Qwen4 GPU

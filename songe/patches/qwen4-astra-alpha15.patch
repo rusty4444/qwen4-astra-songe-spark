@@ -282,7 +282,7 @@ diff --git a/src/songe/backends/qwen4_runtime.py b/src/songe/backends/qwen4_runt
 new file mode 100644
 --- /dev/null
 +++ b/src/songe/backends/qwen4_runtime.py
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,216 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
 +"""Host-side serial inference/training ownership (Apache-2.0).
@@ -315,12 +315,12 @@ new file mode 100644
 +    return "songe-qwen4-" + hashlib.sha256(identity.encode()).hexdigest()[:16]
 +
 +
-+async def command(*argv):
++async def command(*argv, timeout: float = 180):
 +    process = await asyncio.create_subprocess_exec(
 +        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
 +    )
 +    try:
-+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=180)
++        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
 +    except TimeoutError:
 +        process.kill()
 +        await process.wait()
@@ -330,6 +330,46 @@ new file mode 100644
 +            f"{argv[0]} {argv[1]} failed: {stderr.decode(errors='replace')[-1000:]}"
 +        )
 +    return stdout.decode().strip()
++
++
++class _GuardProcess:
++    """Observe native container memory; retain Docker CLI lifecycle/control."""
++
++    def __init__(self, process, pid):
++        self._process, self.pid = process, pid
++
++    def __getattr__(self, name):
++        return getattr(self._process, name)
++
++
++async def guard_process(config, process):
++    # Docker's daemon-owned worker is not a descendant of the Docker CLI.
++    # Guarding CLI RSS/swap misattributes an idle client's paging to training.
++    name = container_name(config)
++    clock = asyncio.get_running_loop().time
++    deadline = clock() + 15
++    for _ in range(30):
++        remaining = deadline - clock()
++        if remaining <= 0:
++            break
++        try:
++            raw = await command("docker", "inspect", "--format",
++                "{{.State.Pid}} {{.Image}} {{.Config.User}}", name, timeout=min(3, remaining))
++        except RuntimeError:
++            if process.returncode is not None:
++                raise RuntimeError("Qwen4 worker exited before memory guard binding") from None
++            await asyncio.sleep(0.25)
++            continue
++        fields = raw.split()
++        if (len(fields) != 3 or fields[1] != TRAIN_IMAGE
++                or fields[2] != f"{os.getuid()}:{os.getgid()}"
++                or not fields[0].isdigit()):
++            raise ValueError("Qwen4 memory guard container identity mismatch")
++        pid = int(fields[0])
++        if pid > 1 and pid != process.pid:
++            return _GuardProcess(process, pid)
++        await asyncio.sleep(0.25)
++    raise RuntimeError("Qwen4 worker PID unavailable; refusing unguarded training")
 +
 +
 +async def stop_inference(config):
@@ -361,6 +401,11 @@ new file mode 100644
 +async def start_inference(config):
 +    await cleanup(config)
 +    service = service_name(config)
++    result = await command("systemctl", "--user", "show", service, "--property=Result", "--value")
++    if result == "start-limit-hit":
++        # Planned train/serve transitions can exhaust a conservative unit burst.
++        # Reset ONLY this verified-clean target; never relax global restart policy.
++        await command("systemctl", "--user", "reset-failed", service)
 +    await command("systemctl", "--user", "start", service)
 +    if (
 +        await command("systemctl", "--user", "show", service, "--property=ActiveState", "--value")
@@ -1079,7 +1124,24 @@ diff --git a/src/songe/schedule.py b/src/songe/schedule.py
                  self.calibrating = upgrade_calibration
                  self.exporting = exporting
                  self.calibration_started = time.time()
-@@ -1950,7 +1963,7 @@
+@@ -1217,10 +1230,15 @@
+                     except Exception:
+                         logger.exception("memory_alarm_persistence_failed")
+ 
++                observed_process = process
++                if getattr(self.config, "qwen4_options", {}):
++                    from .backends.qwen4_runtime import guard_process
++
++                    observed_process = await guard_process(self.config, process)
+                 self.guard_task = asyncio.create_task(
+                     asyncio.to_thread(
+                         guard,
+-                        process,
++                        observed_process,
+                         training_platform,
+                         lambda sample: memory_stop(sample),
+                         lambda sample: memory_stop(sample, critical=True),
+@@ -1950,7 +1968,7 @@
              return "hardware readings unavailable"
          if hardware != "Will sleep when idle":
              return flow_state(hardware).removeprefix("waiting: ")
@@ -1631,7 +1693,7 @@ diff --git a/tests/test_qwen4_astra.py b/tests/test_qwen4_astra.py
 new file mode 100644
 --- /dev/null
 +++ b/tests/test_qwen4_astra.py
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,575 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
 +"""CPU contract tests; no model, Docker daemon, systemd or network used."""
@@ -1765,6 +1827,36 @@ new file mode 100644
 +    # Docker bind mounts can be reported as different volumes, even on one disk.
 +    monkeypatch.setattr(storage, "volume", lambda p: str(Path(p).resolve()))
 +    assert storage.artifact_root(native, store, create=False) == store.root.resolve()
++
++
++@pytest.mark.asyncio
++async def test_guard_observes_container_pid_not_docker_client(native, monkeypatch):
++    from types import SimpleNamespace
++
++    cli = SimpleNamespace(pid=123, returncode=None)
++    calls = []
++    async def inspect(*argv, **kwargs):
++        calls.append((argv, kwargs))
++        return f"456 {runtime.TRAIN_IMAGE} {runtime.os.getuid()}:{runtime.os.getgid()}"
++    monkeypatch.setattr(runtime, "command", inspect)
++    observed = await runtime.guard_process(native, cli)
++    assert observed.pid == 456
++    assert observed.returncode is None
++    cli.returncode = 7
++    assert observed.returncode == 7  # lifecycle still follows the actual CLI
++    assert calls[0][0][-1] == runtime.container_name(native)
++    assert calls[0][1]["timeout"] == 3
++
++
++@pytest.mark.asyncio
++async def test_guard_rejects_unexpected_container_image(native, monkeypatch):
++    from types import SimpleNamespace
++
++    async def inspect(*argv, **kwargs):
++        return f"456 sha256:wrong {runtime.os.getuid()}:{runtime.os.getgid()}"
++    monkeypatch.setattr(runtime, "command", inspect)
++    with pytest.raises(ValueError, match="identity"):
++        await runtime.guard_process(native, SimpleNamespace(pid=123, returncode=None))
 +
 +
 +def test_base_discovery_and_fail_closed(native):
@@ -1980,6 +2072,26 @@ new file mode 100644
 +    assert next(
 +        i for i, c in enumerate(calls) if c[:3] == ("docker", "rm", "-f")
 +    ) < calls.index(("systemctl", "--user", "start", "qwen4-fp8.service"))
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("blocked", [True, False])
++async def test_restore_resets_only_scoped_start_limit_after_cleanup(native, monkeypatch, blocked):
++    calls = []
++    async def fake(*argv, **kwargs):
++        calls.append(argv)
++        if "--property=Result" in argv:
++            return "start-limit-hit" if blocked else "success"
++        if "--property=ActiveState" in argv:
++            return "active"
++        return ""
++    monkeypatch.setattr(runtime, "command", fake)
++    await runtime.start_inference(native)
++    reset = ("systemctl", "--user", "reset-failed", "qwen4-fp8.service")
++    assert calls.count(reset) == int(blocked)
++    if blocked:
++        assert calls[0][:3] == ("docker", "ps", "-aq")
++        assert calls.index(reset) < calls.index(("systemctl", "--user", "start", "qwen4-fp8.service"))
 +
 +
 +@pytest.mark.asyncio

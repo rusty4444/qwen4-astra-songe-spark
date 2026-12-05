@@ -62,6 +62,26 @@ class SongePatchTests(unittest.TestCase):
         self.assertIn('"systemctl", "--user", "start", service', text)
         self.assertNotIn('/home/' + 'hermes', text)
 
+    def test_native_memory_binding_and_regressions_are_distributed(self):
+        text = PATCH.read_text()
+        for contract in (
+            'async def guard_process(config, process):',
+            '{{.State.Pid}} {{.Image}} {{.Config.User}}',
+            'observed_process = await guard_process(self.config, process)',
+            'test_guard_observes_container_pid_not_docker_client',
+            'test_guard_rejects_unexpected_container_image',
+            'Qwen4 worker PID unavailable; refusing unguarded training',
+        ):
+            self.assertIn(contract, text)
+        self.assertNotIn('diff --git a/src/songe/memory.py ', text)
+
+    def test_scoped_start_limit_recovery_and_regression_are_distributed(self):
+        text = PATCH.read_text()
+        self.assertIn('if result == "start-limit-hit":', text)
+        self.assertIn('"systemctl", "--user", "reset-failed", service', text)
+        self.assertIn('test_restore_resets_only_scoped_start_limit_after_cleanup', text)
+        self.assertIn('test_cleanup_failure_never_starts_inference', text)
+
     def test_documented_limitations_remain_explicit(self):
         text = (ROOT / 'docs/songe.md').read_text()
         self.assertIn('Automatic GPU-learning result: PENDING', text)

@@ -69,6 +69,10 @@ silently counted as a portable CPU-suite pass.
 published quality gains, per-problem regressions, throughput cost and integration
 requirements. It is not an installation instruction or a supported runtime mode.
 
+[Sampling candidates](docs/sampling.md) compares a community proposal with the
+model-card guidance and specifies controlled follow-up checks. No sampling change
+or new GPU experiment is claimed by that research handoff.
+
 ## Pins and scope
 
 | Component | Reference |

@@ -21,7 +21,8 @@ baseline differences were found. This is a relevant-source comparison, not a
 claim that private import documentation/Git metadata reproduced upstream.
 
 The corrected public patch includes these prerequisites plus the subsequent
-Qwen4 work through reviewed local commit `cf09cb8`. It changes **22 files** against
+Qwen4 work through reviewed local commit `f154adb`
+(`f154adb46b6cf38b8e537e309dd6c26fe779023c`). It changes **22 files** against
 official upstream, including ten new Python files. All 222 relevant final files
 (including unchanged files/assets) were compared byte-for-byte with the reviewed
 final tree; only changed-file modification notices, example/test home-path
@@ -30,9 +31,16 @@ All Python sources parsed. All 22 changed-file SHA256 values are recorded in
 `patched-files.sha256`.
 
 A clean export of the official commit passed `git apply --check` and actual
-application; all result hashes matched. The applied source passed **31 targeted
+application; all result hashes matched. The applied source passed **35 targeted
 CPU tests**: Qwen4 Astra, SGLang routing, SGLang admin and Inkling adapter suites.
 These checks used an existing source-test environment, no model downloads,
 Docker daemon, systemd operations or GPU. They do not establish an operational
 automatic-learning cycle or a reproduced training image. Apache-2.0 attribution
 and upstream LICENSE remain applicable to the complete derived source.
+
+The refresh from `cf09cb8` incorporates `ba09d62` and `f154adb`: bind memory
+observation to the identity-checked native Docker worker PID without changing
+the generic memory guard, and reset only the inference user unit's
+`start-limit-hit` after successful trainer cleanup. The patch includes the new
+PID identity/lifecycle and conditional scoped-reset regression tests. These are
+fake-container CPU contracts, not live GPU or systemd recovery proof.

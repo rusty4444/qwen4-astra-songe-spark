@@ -5,7 +5,7 @@
 `bash scripts/check.sh` completed successfully on the local macOS host:
 
 - 46 training pipeline/masking/kernel-cache tests passed.
-- 20 recipe/publication/patch tests passed (66 CPU tests total).
+- 22 recipe/publication/patch tests passed (68 CPU tests total).
 - Bash syntax checks passed for every supplied shell script.
 - Fake teacher/container fixtures only; no teacher API, GPU training or serving
   inference was invoked by these tests.
@@ -17,9 +17,13 @@
 - `git diff --cached --check` passed for the prepared source tree.
 - Corrected 22-file Songe patch: checked/applied in a clean export of official
   upstream `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e`. All 22 manifest hashes match;
-  all 222 relevant source/test/project files match reviewed final `cf09cb8` except
-  documented sanitisation/notices/sdist exclusion. All Python files parsed.
-- The corrected applied tree passed 31 targeted Qwen4/Inkling/SGLang CPU tests.
+  all 222 relevant source/test/project files match reviewed final `f154adb` except
+  documented sanitisation/notices/sdist exclusion. All 200 Python files parsed.
+- The refreshed applied tree passed 35 targeted Qwen4/Inkling/SGLang CPU tests,
+  including native-container PID binding and scoped start-limit reset fixtures.
+  The generic memory guard is byte-identical to official upstream. These new
+  fixtures do not prove native training or live recovery; GPU acceptance remains
+  pending with the integration owner.
 - Linux systemd execution remains unverified; the service template is checked
   structurally, not run on macOS. No GPU proof is inferred from these checks.
 - The copied serving script and its parent had identical SHA256:
