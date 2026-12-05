@@ -17,15 +17,17 @@
 - `git diff --cached --check` passed for the prepared source tree.
 - Corrected 22-file Songe patch: checked/applied in a clean export of official
   upstream `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e`. All 22 manifest hashes match;
-  all 222 relevant source/test/project files match reviewed final `f154adb` except
+  all 222 relevant source/test/project files match measured final `4021752` except
   documented sanitisation/notices/sdist exclusion. All 200 Python files parsed.
-- The refreshed applied tree passed 35 targeted Qwen4/Inkling/SGLang CPU tests,
+- The refreshed measured-source tree passed 36 targeted Qwen4/Inkling/SGLang CPU tests,
   including native-container PID binding and scoped start-limit reset fixtures.
   The generic memory guard is byte-identical to official upstream. These new
-  fixtures do not prove native training or live recovery; GPU acceptance remains
-  pending with the integration owner.
-- Linux systemd execution remains unverified; the service template is checked
-  structurally, not run on macOS. No GPU proof is inferred from these checks.
+  fixtures do not themselves prove GPU behaviour. Separate actual native
+  calibration, training, rejection and post-rejection recovery are documented in
+  [live validation](live-validation.md), with adoption explicitly unproven.
+- The neutral service template is checked structurally, not run on macOS. The
+  separate deployed Linux user-service path was exercised; a shutdown timeout
+  remains a disclosed failure, not an all-path reliability pass.
 - The copied serving script and its parent had identical SHA256:
   `05a1c3dbe1a4850ea4e6e6b9499f024a7265b8079e54b331279dfe214976af79`.
   The parent deployment script was not modified.

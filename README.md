@@ -4,9 +4,11 @@ A source-only recipe for serving a frozen FP8 Qwen4 checkpoint, teaching a separ
 attention LoRA with validated Astra demonstrations, and connecting an isolated
 Songe endpoint to an explicitly selected Hermes provider.
 
-**Status:** the Astra GPU pilot and a separate runtime-only tuning experiment are
-complete. The new Songe automatic GPU-learning integration is **supplied as a source patch, but pending real GPU validation**. This repository does not claim that
-integration is working yet. Do not enable unattended learning from these docs.
+**Status:** the Astra GPU pilot and runtime tuning are complete. A native Songe
+canary completed calibration and one optimisation step, then **rejected** its
+candidate. Fresh inference recovery and a real Hermes tool task passed. Candidate
+adoption and unattended-learning qualification remain unproven; keep automatic
+dreams disabled. See [measured results and limitations](docs/live-validation.md).
 No weights, teacher replies, credentials, private transcripts or raw experiment
 logs are distributed. The serving script is a snapshot of the deployment entry
 point, not a complete machine image.
@@ -24,7 +26,7 @@ qwen4-fp8.service -> SGLang 127.0.0.1:8000
     v
 DGX Spark unified memory
 
-Songe learning path (GPU proof PENDING; distinct from Astra supervised NLL):
+Songe learning path (one rejected GPU canary; distinct from Astra supervised NLL):
 consented interactions -> synthetic practice -> response-only OPSD KL
  -> pause inference -> GPU train FROM seed/current adapter -> evaluate candidate
  -> adopt or reject -> restart inference + health + new-request check
@@ -83,7 +85,7 @@ or new GPU experiment is claimed by that research handoff.
 | Serving image | `lmsysorg/sglang@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd` |
 | Training environment | Transformers 5.26 native FP8 autograd + PEFT, `experts_implementation="grouped_mm"` |
 | Local training image ID | `sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a` (local build; recovered historical Dockerfiles, rebuild unverified) |
-| Installed Songe fork baseline | alpha15, `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e` ([source patch](songe/patches/qwen4-astra-alpha15.patch); GPU result pending) |
+| Installed Songe fork baseline | alpha15, `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e` ([source patch](songe/patches/qwen4-astra-alpha15.patch); one GPU canary rejected; adoption unproven) |
 
 This is a Linux/NVIDIA Spark recipe; macOS can run the CPU suite but not the GPU
 pipeline. Audit `trust_remote_code` dependencies, model licences, teacher terms

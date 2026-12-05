@@ -282,7 +282,7 @@ diff --git a/src/songe/backends/qwen4_runtime.py b/src/songe/backends/qwen4_runt
 new file mode 100644
 --- /dev/null
 +++ b/src/songe/backends/qwen4_runtime.py
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,224 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
 +"""Host-side serial inference/training ownership (Apache-2.0).
@@ -450,6 +450,14 @@ new file mode 100644
 +        "private",
 +        "--shm-size",
 +        "2g",
++        # GB10 has ~121 GiB shared RAM. Bound host-charged memory and forbid
++        # swapping this worker; leave the strict native-process paging guard
++        # and host/device reserve/pressure rules enabled. GPU driver accounting
++        # is separate and must still be observed by the host guard.
++        "--memory",
++        "105g",
++        "--memory-swap",
++        "105g",
 +        "--cap-drop",
 +        "ALL",
 +        "--security-opt",
@@ -1693,7 +1701,7 @@ diff --git a/tests/test_qwen4_astra.py b/tests/test_qwen4_astra.py
 new file mode 100644
 --- /dev/null
 +++ b/tests/test_qwen4_astra.py
-@@ -0,0 +1,575 @@
+@@ -0,0 +1,581 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
 +"""CPU contract tests; no model, Docker daemon, systemd or network used."""
@@ -1857,6 +1865,12 @@ new file mode 100644
 +    monkeypatch.setattr(runtime, "command", inspect)
 +    with pytest.raises(ValueError, match="identity"):
 +        await runtime.guard_process(native, SimpleNamespace(pid=123, returncode=None))
++
++
++def test_worker_has_bounded_memory_and_no_swap(native):
++    argv = runtime.worker_command(native, ["python", "-m", "songe.sleep.calibrate"])
++    assert argv[argv.index("--memory") + 1] == "105g"
++    assert argv[argv.index("--memory-swap") + 1] == "105g"
 +
 +
 +def test_base_discovery_and_fail_closed(native):

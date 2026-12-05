@@ -13,12 +13,13 @@ endpoint editor/configuration supported by your installed Hermes version:
 | Provider name | `qwen4-astra-songe` |
 | API type | OpenAI-compatible chat completions |
 | Base URL on GPU host | `http://127.0.0.1:7614/v1` |
+| Public model in Hermes | `songe/qwen4-astra` |
 | Upstream routed model | `qwen4-fp8-abliterated:astra-ft` |
 | Client credential if required | reference to a private environment/secret-store value, never inline |
 
-These are connection requirements, not invented Songe config keys. The final
-Songe model-list/public alias mapping is pending parent validation. Confirm its
-actual `/v1/models` and qualified routing before selecting a model in Hermes.
+The public alias and qualified routing were measured in this installation; see
+[live validation](live-validation.md). Re-check the actual `/v1/models` and
+qualified routing in your own installation before selecting a model in Hermes.
 Use `hermes config edit` to merge a provider entry, not replace the whole file;
 `hermes config check` helps detect stale/unknown settings. Do not paste a raw
 private config into an issue. Secret values belong outside version control.
@@ -42,7 +43,7 @@ run benign real tool tasks in a disposable working directory with minimal
 permissions. Model output is not permission to execute privileged tools.
 
 The six real Hermes tasks per variant in benchmarks.md belong to the completed
-offline Astra pilot, **not** proof of the pending Songe integration. New acceptance
-must test the full new route including tools, failure/recovery and a fresh
-post-training request. On rollback, deselect/remove only `qwen4-astra-songe`;
+offline Astra pilot, **not** the new Songe benchmark. A separate installed
+AIAgent tool task passed through Songe after native candidate rejection, without
+fallback. Adoption/undo and all timeout/cancel paths still need acceptance testing. On rollback, deselect/remove only `qwen4-astra-songe`;
 restore no unrelated profiles, defaults, fallbacks or old endpoint histories.

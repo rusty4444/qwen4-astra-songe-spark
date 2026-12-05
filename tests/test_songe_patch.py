@@ -84,7 +84,9 @@ class SongePatchTests(unittest.TestCase):
 
     def test_documented_limitations_remain_explicit(self):
         text = (ROOT / 'docs/songe.md').read_text()
-        self.assertIn('Automatic GPU-learning result: PENDING', text)
+        self.assertIn('Native canary result: trained and rejected', text)
+        self.assertIn('Candidate adoption and unattended-learning qualification remain unproven', ' '.join(text.split()))
+        self.assertIn('Keep automatic dreams disabled', text)
         self.assertIn('NOT Astra supervised NLL', text)
         self.assertIn('kind="base"', text)
         self.assertIn('https://github.com/sous-labs/songe', text)

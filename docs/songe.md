@@ -1,9 +1,9 @@
 # Songe source patch and isolated setup
 
-**Automatic GPU-learning result: PENDING.** This release supplies implementation
-and CPU contracts, not evidence that calibration, training, evaluation, adoption
-or failure recovery succeeded on the GPU. Keep automatic dreams disabled until
-those gates have real receipts. A proxy reply is not a weight update.
+**Native canary result: trained and rejected.** Calibration, one optimisation
+step, gate rejection, fresh inference recovery and an installed Hermes tool task
+were exercised. Candidate adoption and unattended-learning qualification remain
+unproven. Keep automatic dreams disabled. See [results and remaining gaps](live-validation.md).
 
 ## Source, licence and patch provenance
 
@@ -23,8 +23,8 @@ contained seven Inkling/vLLM/SGLang interoperability files. The first recipe pat
 omitted those prerequisite changes and did not apply to official upstream. This
 revision replaces it with a complete diff, including the helper and regression
 tests, rather than just changing contexts. See [exact baseline delta](../songe/baseline-delta.md).
-The final reviewed implementation is `f154adb` (full source pin
-`f154adb46b6cf38b8e537e309dd6c26fe779023c`); the short identifiers are
+The measured implementation is `4021752` (full source pin
+`4021752320a84068f10cca8b4cb3efbcff58c258`); the short identifiers are
 local provenance, **not upstream commits to fetch**. No raw private Git history
 is distributed.
 
@@ -163,8 +163,11 @@ bounded PID lookup fail closed, while lifecycle/control still follow the client.
 After trainer cleanup, inference restoration checks this specific user unit's
 Result and resets only that unit if it reports `start-limit-hit`, then starts
 and checks it. It does not relax restart policy or reset unrelated units.
-Included fake-container regressions exercise these contracts. Native GPU
-training and live recovery acceptance remain PENDING with the integration owner.
+Included fake-container regressions exercise these contracts. A subsequent
+container-only no-swap cap (`--memory 105g --memory-swap 105g`) allowed calibration
+and the rejected native canary to finish without weakening the generic guard.
+Actual cgroup limits and fresh post-rejection recovery were read back; see
+[measured validation](live-validation.md). This is not candidate-adoption proof.
 
 Before declaring automatic learning operational, collect private real receipts:
 
@@ -188,8 +191,8 @@ path; the first request may only calibrate. Do not mix TEST history into product
 The integration handoff reports a real calibration attempt loaded the base but
 failed selecting an artifact directory across Docker mount boundaries; inference
 was restored. The included `artifacts/storage.py` fix scopes output beneath the
-private data root and adds a regression test. A successful subsequent GPU cycle
-is still PENDING; this is not a completed automatic-learning result.
+private data root and adds a regression test. The subsequent bounded native cycle trained and rejected its candidate;
+that result is not an accepted update or completed unattended-learning qualification.
 
 ## CPU checks for the applied patch
 
@@ -204,10 +207,10 @@ cd "$SONGE_SOURCE"
 PYTHONPATH=src python -m pytest -o addopts='' --basetemp=.test-tmp tests/test_qwen4_astra.py
 ```
 
-The refreshed official-upstream application passed 35 targeted Qwen4/Inkling/
-SGLang CPU tests in the existing source-test environment. The integration handoff
-separately reported 164 selected CPU passes on the final source; this publication
-refresh did not rerun that larger selection. Public recipe CI does
+The preceding official-upstream application passed 35 targeted Qwen4/Inkling/
+SGLang CPU tests. The measured source added a no-swap resource-limit regression;
+the parent ran 165 selected CPU tests successfully on that source. The final
+public patch is separately apply-checked and hash-compared with the measured source. Public recipe CI does
 not reproduce that source dependency environment. Three pre-existing generic
 Torch backend failures were reported on the unchanged snapshot (resume callback
 arity and a waiting fixture without iterations); do not count those as Qwen4 GPU
