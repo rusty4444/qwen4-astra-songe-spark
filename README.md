@@ -5,8 +5,7 @@ attention LoRA with validated Astra demonstrations, and connecting an isolated
 Songe endpoint to an explicitly selected Hermes provider.
 
 **Status:** the Astra GPU pilot and a separate runtime-only tuning experiment are
-complete. The new Songe automatic GPU-learning integration is **pending the final
-verified patch/config and GPU validation**. This repository does not claim that
+complete. The new Songe automatic GPU-learning integration is **supplied as a source patch, but pending real GPU validation**. This repository does not claim that
 integration is working yet. Do not enable unattended learning from these docs.
 No weights, teacher replies, credentials, private transcripts or raw experiment
 logs are distributed. The serving script is a snapshot of the deployment entry
@@ -25,9 +24,9 @@ qwen4-fp8.service -> SGLang 127.0.0.1:8000
     v
 DGX Spark unified memory
 
-Intended learning path (PENDING integration):
-consented interactions -> assistant-only native labels -> pause inference
- -> GPU train FROM seed/current adapter -> evaluate candidate
+Songe learning path (GPU proof PENDING; distinct from Astra supervised NLL):
+consented interactions -> synthetic practice -> response-only OPSD KL
+ -> pause inference -> GPU train FROM seed/current adapter -> evaluate candidate
  -> adopt or reject -> restart inference + health + new-request check
 
 Existing Inkling Songe 127.0.0.1:7613 and its history stay untouched.
@@ -47,7 +46,7 @@ See [benchmarks](docs/benchmarks.md) for conditions and the separate runtime run
 
 1. Read [operations and prerequisites](docs/operations.md) before changing a
    running inference service. A local training image ID is **not pullable**;
-   portable build provenance is missing. The launcher's memory-guard dependency
+   historical build inputs were recovered but a portable rebuild is unverified. The launcher's memory-guard dependency
    must also be supplied explicitly. These are real reproducibility limits.
 2. Use [training](docs/training.md) to understand collection, masking, cache
    preflight, GPU pilot, and serving metadata conversion.
@@ -79,8 +78,8 @@ requirements. It is not an installation instruction or a supported runtime mode.
 | Draft | `RadixArk/Qwen4-35B-A3B-Dflash2` (draft revision not captured here; pin and record before reproduction) |
 | Serving image | `lmsysorg/sglang@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd` |
 | Training environment | Transformers 5.26 native FP8 autograd + PEFT, `experts_implementation="grouped_mm"` |
-| Local training image ID | `sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a` (local build, no portable build recipe recovered) |
-| Installed Songe fork baseline | alpha15, `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e` (not the pending final learning patch) |
+| Local training image ID | `sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a` (local build; recovered historical Dockerfiles, rebuild unverified) |
+| Installed Songe fork baseline | alpha15, `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e` ([source patch](songe/patches/qwen4-astra-alpha15.patch); GPU result pending) |
 
 This is a Linux/NVIDIA Spark recipe; macOS can run the CPU suite but not the GPU
 pipeline. Audit `trust_remote_code` dependencies, model licences, teacher terms

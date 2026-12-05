@@ -38,8 +38,7 @@ Use a supported Hugging Face downloader, preserve snapshot symlink targets and
 licence files, and record the resolved draft commit (not supplied by this
 release). Do not rely on mutable latest revisions for a reproducibility claim.
 Place the validated seed serving adapter at `ASTRA_ADAPTER_DIR`; no adapter is
-bundled. See training.md for generating one and for the missing training build
-provenance. Keep seed and mutable current/candidate adapters in separate paths.
+bundled. See training.md for generating one and for recovered training build inputs and remaining gaps. Keep seed and mutable current/candidate adapters in separate paths.
 
 The serving image is a registry pullable immutable reference:
 
@@ -56,7 +55,7 @@ Treat caches as executable inputs and record their provenance.
 `scripts/serve-qwen4.sh` is an unchanged deployment-script snapshot. It expects
 an existing memory-guard helper at
 `$QWEN4_HOME/recipe/launch/memguard.sh`. That helper is **not included** in the
-permitted source release. Recover and audit it, or deliberately provide a
+source release because its licence review is pending. Recover and audit it, or deliberately provide a
 locally reviewed compatible monitor before using the script. Do not install a
 no-op guard or call a missing helper a working protection mechanism. The
 launcher starts the guard asynchronously; a missing/exited guard will not
@@ -81,13 +80,13 @@ loopback only. Preserve the existing unit and its environment file rather than
 blindly replacing it. It should execute `bash /path/to/scripts/serve-qwen4.sh`
 with the explicit environment above, use a dedicated operator account and
 controlled restart behaviour, and remove a stale `qwen4-server` only after
-confirming ownership. No machine-specific unit is published.
+confirming ownership. Use a same-user systemd unit; a neutral Songe `%h` template is linked in songe.md.
 
 ```bash
 bash scripts/preflight-serving.sh
 # After reviewing the existing unit and saving a rollback copy:
-sudo systemctl restart qwen4-fp8.service
-sudo systemctl is-active qwen4-fp8.service
+systemctl --user restart qwen4-fp8.service
+systemctl --user is-active qwen4-fp8.service
 curl --fail --max-time 10 http://127.0.0.1:8000/health
 curl --fail --max-time 10 http://127.0.0.1:8000/v1/models
 curl --fail --max-time 120 http://127.0.0.1:8000/v1/chat/completions \
@@ -121,9 +120,8 @@ Do not restart an unrelated stopped service or terminate another job's container
 Train to a candidate path; evaluate before adoption, reject failing arithmetic,
 tools, latency or memory gates, and atomically switch only after checks. Keep
 seed/current/previous state plus hashes transactionally consistent. The initial
-and undo baselines must both retain Astra, not silently select raw FP8. Final
-implementation and config keys for this transaction are pending in songe.md;
-this document specifies requirements, not a tested automation implementation.
+and undo baselines must both retain Astra, not silently select raw FP8. The source implementation and exact bootstrap are documented in songe.md;
+real automatic-learning GPU and recovery verification remains pending.
 
 ## Rollback
 

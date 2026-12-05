@@ -27,15 +27,17 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotEqual(path.name, 'auth.json')
 
     def test_no_personal_paths_private_addresses_or_private_key_blocks(self):
-        personal_path = re.compile(r'/(?:Users|Volumes)/')
-        private_address = re.compile(r'\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b')
+        personal_path = re.compile(r'/(?:Users|Volumes)/|/home/(?!operator(?:/|\b))[\w.-]+')
+        private_address = re.compile(r'\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b')
         private_key = re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
+        token = re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{32,})\b')
         for path in public_files():
             with self.subTest(path=str(path.relative_to(ROOT))):
                 text = path.read_text(encoding='utf-8')
                 self.assertIsNone(personal_path.search(text))
                 self.assertIsNone(private_address.search(text))
                 self.assertIsNone(private_key.search(text))
+                self.assertIsNone(token.search(text))
 
     def test_documented_relative_markdown_links_resolve(self):
         for path in [ROOT / 'README.md', *(ROOT / 'docs').glob('*.md')]:

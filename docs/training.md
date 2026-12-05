@@ -72,24 +72,44 @@ fla 3, mamba-ssm 7, finegrained-fp8 4, activation 2, einops 1. The preflight
 resolves local-only commits and rejects missing/empty snapshots, broken links
 and links escaping HF_HOME. It does not prove GPU kernel compatibility.
 
-## Missing portable image build provenance — a real blocker
+## Recovered build provenance — not a reproduced build
 
-The recorded training image ID is
+The historical training image ID is
 `sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a`.
-It is a **locally built Docker image ID, not a registry tag or pull digest**.
-Do not run `docker pull` on it. No Dockerfile/training build script was recovered
-from the permitted prior-project filename inspection. Exact PyTorch, PEFT,
-kernel package/build dependencies and build commands remain unproven here.
-Transformers 5.26 plus PEFT and grouped_mm is a necessary compatibility fact,
-not a complete reproducible environment specification. There is no invented
-Dockerfile in this release.
+It is a **local Docker image ID, not a registry tag or pull digest**.
+Do not run `docker pull` on it. Two actual historical inputs were recovered:
+
+- [`training.Dockerfile`](../training/build-provenance/training.Dockerfile)
+  starts from the pinned SGLang digest, copies a local SpecForge checkout and
+  installs it without dependencies, then installs Transformers 5.26.0 plus
+  several unpinned packages and a bounded liger-kernel range.
+- [`training-template.Dockerfile`](../training/build-provenance/training-template.Dockerfile)
+  extends a local intermediate tag and appends `qwen4-template-addon.py` to
+  SpecForge's template module. That addon's source and the exact SpecForge
+  checkout/build context are **not supplied** here.
+- [`observed-packages.txt`](../training/build-provenance/observed-packages.txt)
+  records the actual reported runtime: Torch 2.14.1+cu130, Transformers 5.26.0,
+  PEFT 0.18.1, Accelerate 1.16.0, kernels 0.19.1, SafeTensors 0.8.0,
+  huggingface-hub 2.5.0 and tokenizers 0.23.3. This is an inventory, not a complete
+  dependency lock or a guarantee that the recovered Dockerfiles recreate it.
+
+The historical build sequence is structurally `docker build -f
+training.Dockerfile -t qwen4-dspine-training:before-qwen4-template .` followed by
+`docker build -f training-template.Dockerfile -t YOUR_LOCAL_TRAINING_TAG .` in the
+original build context. These commands have **not** been newly executed and the
+required context is incomplete in this release. Do not present these Dockerfiles
+as a tested standalone build, or infer the exact final image hash from them.
+
+Remaining build gaps: SpecForge commit/context, template addon, complete locks,
+CUDA/architecture compatibility and offline kernel cache commit inventory.
+Recover and audit these inputs, rebuild separately and validate before claiming
+reproduction. Songe's current worker contract hard-pins the historical local
+image ID; a new image requires an explicit reviewed pin update and new GPU proof,
+not a silent substitution. The FP8 production snapshot must remain immutable.
 
 If you already possess the local image, verify it with `docker image inspect`.
-Otherwise recover/rebuild and validate an appropriate image, recording its
-Dockerfile, base-image digest, package locks, CUDA/architecture compatibility
-and kernel cache commit inventory before claiming reproduction. The following
-commands require an **existing, independently validated** image reference and
-cache; they do not solve the missing build provenance:
+The following commands require an **existing, independently validated** image
+reference and prepared cache; they do not solve the remaining build gaps:
 
 ```bash
 : "${TRAIN_IMAGE:?set to your locally available validated training image}"

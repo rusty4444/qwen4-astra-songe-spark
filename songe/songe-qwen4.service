@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Install as a USER unit. Paths deliberately use systemd's home specifier.
+[Unit]
+Description=Isolated Songe Qwen4 proxy (GPU learning validation pending)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/songe-qwen4-src
+Environment=SONGE_DATA_DIR=%h/songe-qwen4
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/songe-qwen4-runtime/bin/python -m songe --data-dir %h/songe-qwen4 serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# Docker and the same user's inference unit must remain accessible.
+# Do not enable automatic dreams before completing the GPU release gates.
+
+[Install]
+WantedBy=default.target

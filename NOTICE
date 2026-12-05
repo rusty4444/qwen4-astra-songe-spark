@@ -9,10 +9,13 @@ Attribution and modifications:
   Qwen4. It does not vendor the full SGLang implementation. The accompanying
   regression test uses SGLang interfaces. This integration is not endorsed by
   SGLang. The recipe overlay and its tests are Apache-2.0.
-- Songe upstream contributors (Apache-2.0); installed fork baseline alpha15,
-  commit 1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e. No Songe source/patch is
-  included in this release. Any future derived overlay must retain its actual
-  upstream attribution/NOTICE and carry a prominent modification notice.
+- Songe: Sous Labs and contributors, https://github.com/sous-labs/songe
+  (Apache-2.0), installed alpha15 source snapshot identified as
+  1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e. The source patch under songe/
+  modifies the backend, scheduling, seed routing, bootstrap, metadata export,
+  library admission, project extra and tests for Qwen4 FP8/Astra. Modified files
+  carry prominent notices. Private deployment docs/history are excluded.
+  Preserve upstream LICENSE and attribution when applying/distributing it.
 - Transformers and PEFT contributors (Hugging Face), PyTorch contributors,
   NVIDIA GPU/container ecosystem, RadixArk DFlash2 model authors, Qwen model
   authors and slugger2333 checkpoint publisher provide separate dependencies.
@@ -23,7 +26,9 @@ The copied training modules retain their pilot logic; SPDX declarations were
 added for source publication. test_kernel_cache.py was modified to keep its
 temporary synthetic fixtures within the checkout. scripts/serve-qwen4.sh is an unchanged deployment
 snapshot. The docs, CPU contract tests and serving preflight are publication
-additions. No Songe automatic-learning implementation is claimed here.
+additions. The Songe source implementation is supplied; actual automatic GPU
+learning, adoption and recovery outcomes remain pending. Recovered historical
+Dockerfiles are provided as build provenance, not a newly reproduced build.
 
 This licence applies to the recipe code/docs, not model weights, teacher outputs,
 training data, adapters or third-party trademarks. Obtain target/draft model

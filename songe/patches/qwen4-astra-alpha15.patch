@@ -1,0 +1,1809 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index 5f668e0..c066e8b 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ [build-system]
+@@ -43,6 +45,8 @@ dependencies = [
+ ]
+ 
+ [project.optional-dependencies]
++# Host proxy/export metadata only; CUDA ML dependencies stay in the pinned image.
++qwen4-host = ["safetensors==0.8.0"]
+ mlx = [
+     "mlx>=0.32.4,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
+     "mlx-lm>=0.32,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
+diff --git a/src/songe/artifacts/__init__.py b/src/songe/artifacts/__init__.py
+index 592766f..56c4bb4 100644
+--- a/src/songe/artifacts/__init__.py
++++ b/src/songe/artifacts/__init__.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Publish immutable PEFT and GGUF artifacts using maintained converters."""
+@@ -149,7 +151,11 @@ def export(
+             result = staging / "adapter"
+             from ..models.inkling import convert_adapter, is_inkling2
+ 
+-            if is_inkling2(base):
++            from ..models.qwen4 import export_adapter, is_qwen4
++
++            if is_qwen4(base):
++                export_adapter(adapter, result)
++            elif is_inkling2(base):
+                 convert_adapter(adapter, result)
+             else:
+                 shutil.copytree(adapter, result)
+diff --git a/src/songe/artifacts/storage.py b/src/songe/artifacts/storage.py
+index 8baadd0..c8e09bf 100644
+--- a/src/songe/artifacts/storage.py
++++ b/src/songe/artifacts/storage.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Owned artifact space, separate from the small experience database."""
+@@ -70,6 +72,15 @@ def require_publish_volume(scratch, destination):
+ 
+ def artifact_root(config, store, *, create=True):
+     """Prefer the library volume. LM Studio must never see scratch models."""
++    if getattr(config, "qwen4_options", {}):
++        # The approved base is a read-only Docker bind mount. Do not infer a
++        # writable sibling from mount identity: all Qwen4 outputs stay in data.
++        approved = Path(config.qwen4_options["data_dir"]).resolve(strict=True)
++        if store.root.resolve() != approved:
++            raise StorageWait("Qwen4 artifact data root differs from approved worker mount")
++        if create:
++            private_dir(approved)
++        return approved
+     library = (
+         config.models_dir
+         if config.upstream == "lmstudio"
+diff --git a/src/songe/backends/__init__.py b/src/songe/backends/__init__.py
+index 7ca51bb..5efd787 100644
+--- a/src/songe/backends/__init__.py
++++ b/src/songe/backends/__init__.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Lazy backend selection; serving does not import a training framework."""
+@@ -52,6 +54,10 @@ def resolve_kind(config, platform):
+ 
+ 
+ def choose(config, platform):
++    if getattr(config, "qwen4_options", {}):
++        from .qwen4 import Backend
++
++        return Backend
+     if resolve_kind(config, platform) == "mlx":
+         from .mlx import Backend
+     else:
+diff --git a/src/songe/backends/qwen4.py b/src/songe/backends/qwen4.py
+new file mode 100644
+index 0000000..204b59f
+--- /dev/null
++++ b/src/songe/backends/qwen4.py
+@@ -0,0 +1,185 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Native Qwen4 FP8 autograd in the pinned training runtime (Apache-2.0).
++
++Reuses Songe's real OPSD optimizer/checkpoint/gate pipeline, not prompt memory.
++Only sampled assistant tokens receive KL supervision, including native tool
++syntax; schema and context tokens remain conditioning, never loss targets.
++"""
++
++import contextlib
++import os
++import re
++from pathlib import Path
++
++from ..models import qwen4
++from .torch import TorchBackend, TorchOptions
++
++
++class Backend(TorchBackend):
++    def __init__(self, config, check=lambda: None, train=True):
++        from .qwen4_runtime import TRAIN_IMAGE
++
++        base = qwen4.validate_base(config)
++        if os.environ.get("SONGE_QWEN4_IMAGE") != TRAIN_IMAGE:
++            raise ValueError("Qwen4 training must run in Songe's pinned Docker worker")
++        if not config.qwen4_options.get("trust_checkpoint_code", False):
++            raise ValueError(
++                "Explicit approval of checkpoint/tokenizer code is required"
++            )
++        import torch
++        import transformers
++        from peft import LoraConfig, get_peft_model
++        from transformers import AutoModelForCausalLM, AutoTokenizer
++
++        if not torch.__version__.startswith(
++            "2.14.1"
++        ) or not transformers.__version__.startswith("5.26."):
++            raise ValueError("Qwen4 requires Torch 2.14.1 / Transformers 5.26")
++        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
++            raise ValueError("Native FP8 training requires CUDA BF16 activations")
++        self.torch, self.config, self.check = torch, config, check
++        self.options = TorchOptions(**config.torch_options)
++        if self.options.device not in {"auto", "cuda", "cuda:0"}:
++            raise ValueError("Qwen4 worker is CUDA-only")
++        self.device = torch.device("cuda:0")
++        self._process, self._peak_rss = None, 0
++        self._generator = torch.Generator(device=self.device).manual_seed(
++            self.options.seed
++        )
++        torch.manual_seed(self.options.seed)
++        self.check()
++        self.tokenizer = AutoTokenizer.from_pretrained(
++            str(base), local_files_only=True, trust_remote_code=True
++        )
++        self.model = AutoModelForCausalLM.from_pretrained(
++            str(base),
++            local_files_only=True,
++            trust_remote_code=True,
++            device_map={"": "cuda:0"},
++            dtype=torch.bfloat16,
++            attn_implementation="sdpa",
++            experts_implementation="grouped_mm",
++            low_cpu_mem_usage=True,
++        )
++        self.model.requires_grad_(False)
++        self.model.config.use_cache = False
++        text_config = getattr(self.model.config, "text_config", self.model.config)
++        text_config.use_cache = False
++        selected = {
++            name: module
++            for name, module in self.model.named_modules()
++            if re.fullmatch(qwen4.TARGET, name)
++        }
++        if len(selected) != 40:
++            raise ValueError("Expected exactly 40 full-attention projections")
++        for name, module in selected.items():
++            if tuple(module.weight.shape) != qwen4.GEOMETRY[name.rsplit(".", 1)[1]]:
++                raise ValueError(f"Unexpected attention projection shape: {name}")
++        if not any(
++            p.dtype in {torch.float8_e4m3fn, torch.float8_e5m2}
++            for p in self.model.parameters()
++        ):
++            raise ValueError("Refusing expanded/non-FP8 base")
++        # No BNB conversion, no expert/PLE/vision LoRA and no base weight merge.
++        self.model = get_peft_model(
++            self.model,
++            LoraConfig(
++                r=16,
++                lora_alpha=16,
++                lora_dropout=0,
++                bias="none",
++                target_modules=qwen4.TARGET,
++                task_type="CAUSAL_LM",
++            ),
++        )
++        shapes = {
++            n.replace(".default", ""): tuple(p.shape)
++            for n, p in self.model.named_parameters()
++            if p.requires_grad
++        }
++        qwen4.validate_shapes(shapes)
++        self.trainable = True
++        self.quantized = False  # FP8 base, but NEVER auto-enable BNB/offloading.
++        self.embedding_on_host = False
++        self._optimizer, self._schedule, self._updates = None, None, 0
++        self._window_only = False
++        seed = config.qwen4_options["seed_adapter"]
++        qwen4.validate_adapter(seed, qwen4.ASTRA_SHA256)
++        self.restore(seed)
++        self.seed_weights = {
++            n: self._host_copy(p)
++            for n, p in self.model.named_parameters()
++            if p.requires_grad
++        }
++        self.snapshot_teacher()
++        if self.options.gradient_checkpointing:
++            self.model.gradient_checkpointing_enable(
++                gradient_checkpointing_kwargs={"use_reentrant": False}
++            )
++        self.model.eval()
++        self._validate_head()
++        self.evaluation_only = not train
++
++    def train_step(self, step, optimizer=None, seed=None):
++        from ..sleep.prompts import paired_prompts
++
++        if self.evaluation_only:
++            raise ValueError("Backend was opened for evaluation only")
++        # Never use the generic backend's shortened-window fallback.
++        paired_prompts(self.tokenizer, step, self.config, check_length=True)
++        return super().train_step(step, optimizer, seed)
++
++    def _decoder(self):
++        model = self._causal().model
++        return getattr(model, "language_model", model)
++
++    @contextlib.contextmanager
++    def base(self):
++        # 'Original' is the approved Astra adapter, never disable_adapter().
++        weights = getattr(self, "seed_weights", None)
++        if weights is None:
++            yield
++            return
++        previous = getattr(self, "teacher_weights", None)
++        self.teacher_weights = weights
++        try:
++            with self.teacher():
++                yield
++        finally:
++            self.teacher_weights = previous
++
++    def restore(self, path):
++        qwen4.validate_adapter(path)
++        super().restore(path)
++        self._last_restored_hash = qwen4.sha256(
++            Path(path) / "adapter_model.safetensors"
++        )
++
++    def prepare(self):
++        self.check()
++        self._parent_hash = self._last_restored_hash
++
++    def save(self, path):
++        from ..storage import write_json
++
++        super().save(path)
++        write_json(
++            Path(path) / "qwen4_training.json",
++            {
++                "base_repo": qwen4.BASE,
++                "base_revision": qwen4.REVISION,
++                "astra_seed_sha256": qwen4.ASTRA_SHA256,
++                "starting_adapter_sha256": getattr(
++                    self, "_parent_hash", self._last_restored_hash
++                ),
++                "adapter_sha256": qwen4.sha256(
++                    Path(path) / "adapter_model.safetensors"
++                ),
++                "optimizer_updates": self._updates,
++                "trainable_parameters": 3440640,
++                "adapter_tensors": 80,
++                "objective": "Songe OPSD assistant-only native-token KL",
++                "promoted": False,
++            },
++        )
+diff --git a/src/songe/backends/qwen4_runtime.py b/src/songe/backends/qwen4_runtime.py
+new file mode 100644
+index 0000000..b71f356
+--- /dev/null
++++ b/src/songe/backends/qwen4_runtime.py
+@@ -0,0 +1,171 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Host-side serial inference/training ownership (Apache-2.0).
++
++Only operator config supplies paths/service names; no model-generated commands.
++Docker workers have no network, credentials, host devices beyond CUDA, or
++Docker socket. Cleanup must succeed before inference is restarted.
++"""
++
++import asyncio
++import hashlib
++import os
++import re
++from pathlib import Path
++
++TRAIN_IMAGE = "sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a"
++
++
++def service_name(config):
++    name = config.qwen4_options.get("inference_service", "")
++    if not re.fullmatch(r"[A-Za-z0-9_@.-]+\.service", name) or name.startswith("-"):
++        raise ValueError(
++            "An explicitly approved inference systemd .service is required"
++        )
++    return name
++
++
++def container_name(config):
++    identity = str(Path(config.qwen4_options["data_dir"]).resolve())
++    return "songe-qwen4-" + hashlib.sha256(identity.encode()).hexdigest()[:16]
++
++
++async def command(*argv):
++    process = await asyncio.create_subprocess_exec(
++        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
++    )
++    try:
++        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=180)
++    except TimeoutError:
++        process.kill()
++        await process.wait()
++        raise RuntimeError(f"{argv[0]} {argv[1]} timed out") from None
++    if process.returncode:
++        raise RuntimeError(
++            f"{argv[0]} {argv[1]} failed: {stderr.decode(errors='replace')[-1000:]}"
++        )
++    return stdout.decode().strip()
++
++
++async def stop_inference(config):
++    service = service_name(config)
++    # Refuse unknown/missing units before allowing any model allocations.
++    state = await command(
++        "systemctl", "--user", "show", service, "--property=LoadState", "--value"
++    )
++    if state != "loaded":
++        raise RuntimeError("Approved inference service is not loaded")
++    await command("systemctl", "--user", "stop", service)
++    state = await command(
++        "systemctl", "--user", "show", service, "--property=ActiveState", "--value"
++    )
++    if state != "inactive":
++        raise RuntimeError(f"Inference did not stop completely: {state}")
++
++
++async def cleanup(config):
++    name = container_name(config)
++    # Listing with a name filter distinguishes daemon failure from 'not found'.
++    found = await command("docker", "ps", "-aq", "--filter", f"name=^{name}$")
++    if found:
++        await command("docker", "rm", "-f", name)
++    if await command("docker", "ps", "-aq", "--filter", f"name=^{name}$"):
++        raise RuntimeError("Training container remains; refusing concurrent inference")
++
++
++async def start_inference(config):
++    await cleanup(config)
++    service = service_name(config)
++    await command("systemctl", "--user", "start", service)
++    if (
++        await command("systemctl", "--user", "show", service, "--property=ActiveState", "--value")
++        != "active"
++    ):
++        raise RuntimeError("Inference service failed to restart")
++
++
++def worker_command(config, argv):
++    from ..models.qwen4 import validate_base
++
++    base = validate_base(config)
++    options = config.qwen4_options
++    service_name(config)
++    source = Path(options["source_dir"]).resolve(strict=True)
++    data = Path(options["data_dir"]).resolve(strict=True)
++    seed = Path(options["seed_adapter"]).resolve(strict=True)
++    if not (source / "src/songe/backends/qwen4.py").is_file():
++        raise ValueError("source_dir must be the reviewed patched Songe source")
++    deps = options.get("runtime_deps_dir")
++    deps = Path(deps).resolve(strict=True) if deps else None
++    if deps and any(
++        (deps / name).exists()
++        for name in ("torch", "transformers", "peft", "triton", "safetensors")
++    ):
++        raise ValueError("runtime_deps_dir must not shadow pinned ML packages")
++    pythonpath = str(source / "src") + (":" + str(deps) if deps else "")
++    cache = data / "runtime-cache"
++    command = [
++        "docker",
++        "run",
++        "--rm",
++        "--name",
++        container_name(config),
++        "--gpus",
++        "all",
++        "--user",
++        f"{os.getuid()}:{os.getgid()}",
++        "--network",
++        "none",
++        "--ipc",
++        "private",
++        "--shm-size",
++        "2g",
++        "--cap-drop",
++        "ALL",
++        "--security-opt",
++        "no-new-privileges",
++        "--entrypoint",
++        "python3",
++        "-e",
++        f"PYTHONPATH={pythonpath}",
++        "-e",
++        f"HOME={data}",
++        "-e",
++        f"HF_HOME={cache / 'huggingface'}",
++        "-e",
++        f"TORCHINDUCTOR_CACHE_DIR={cache / 'inductor'}",
++        "-e",
++        f"TRITON_CACHE_DIR={cache / 'triton'}",
++        "-e",
++        "PYTHONDONTWRITEBYTECODE=1",
++        "-e",
++        "HF_HUB_OFFLINE=1",
++        "-e",
++        f"SONGE_QWEN4_IMAGE={TRAIN_IMAGE}",
++    ]
++    readonly = [source, base, seed] + ([deps] if deps else [])
++    # HF blobs are symlink targets outside snapshots/<rev>.
++    readonly.append(base.parent.parent)
++    writable = [data] + [
++        Path(p).resolve(strict=True) for p in options.get("artifact_dirs", [])
++    ]
++    for path in writable:
++        if not path.is_absolute() or any(
++            path == ro or path in ro.parents or ro in path.parents for ro in readonly
++        ):
++            raise ValueError(
++                "Writable training mounts must not overlap source/base/seed"
++            )
++    for path, mode in [(p, "ro") for p in readonly] + [(p, "rw") for p in writable]:
++        if "," in str(path) or ":" in str(path):
++            raise ValueError("Unsupported mount path")
++        command += ["-v", f"{path}:{path}:{mode}"]
++    if (data / "upstream-admin-key").is_file():
++        # Worker uses local tensors only; it never needs SGLang's admin key.
++        command += ["-v", f"/dev/null:{data / 'upstream-admin-key'}:ro"]
++    # The scheduler builds argv; never accept a free-form command from a model.
++    if argv[1:3] not in [["-m", "songe.sleep.worker"], ["-m", "songe.sleep.calibrate"]]:
++        raise ValueError(
++            "Only the existing Songe worker/calibration entrypoints are permitted"
++        )
++    return command + [TRAIN_IMAGE] + argv[1:]
+diff --git a/src/songe/backends/torch.py b/src/songe/backends/torch.py
+index e89748f..fdc9601 100644
+--- a/src/songe/backends/torch.py
++++ b/src/songe/backends/torch.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Lazy-imported transformers/PEFT backend with a shared frozen teacher.
+@@ -428,7 +430,7 @@ class TorchBackend:
+         with self.torch.no_grad():
+             for start in range(0, len(ids), self.config.teacher_chunk):
+                 self.check()
+-                out = self._causal().base_model(
++                out = self._decoder()(
+                     input_ids=self.torch.tensor(
+                         [ids[start : start + self.config.teacher_chunk]],
+                         device=self.device,
+@@ -495,11 +497,13 @@ class TorchBackend:
+             for state in states:
+                 vars(state).pop("update", None)
+ 
++    def _decoder(self):
++        return self._causal().base_model
++
+     def hidden(self, ids):
+         inputs = self.torch.tensor([ids], dtype=self.torch.long, device=self.device)
+         return (
+-            self._causal()
+-            .base_model(input_ids=inputs, use_cache=False, return_dict=True)
++            self._decoder()(input_ids=inputs, use_cache=False, return_dict=True)
+             .last_hidden_state
+         )
+ 
+@@ -633,7 +637,7 @@ class TorchBackend:
+             for start in range(0, len(ids), self.config.teacher_chunk):
+                 self.check()
+                 end = min(len(ids), start + self.config.teacher_chunk)
+-                out = self._causal().base_model(
++                out = self._decoder()(
+                     input_ids=self.torch.tensor([ids[start:end]], device=self.device),
+                     past_key_values=past,
+                     use_cache=True,
+@@ -774,8 +778,7 @@ class TorchBackend:
+                 self._window_only, past = True, None
+             inputs = self.torch.tensor([tail + y[:-1]], device=self.device)
+             hidden = (
+-                self._causal()
+-                .base_model(
++                self._decoder()(
+                     input_ids=inputs,
+                     past_key_values=past,
+                     use_cache=past is not None,
+@@ -787,8 +790,9 @@ class TorchBackend:
+ 
+             def head_loss(student_h, teacher_h):
+                 self.check()
+-                with self.base():
+-                    teacher = self.head(teacher_h)
++                # The output head is verified frozen; swapping adapters here
++                # would invalidate saved autograd tensors for seeded backends.
++                teacher = self.head(teacher_h)
+                 return divergence(
+                     self.head(student_h),
+                     teacher,
+diff --git a/src/songe/config.py b/src/songe/config.py
+index aee85e0..9d6f20a 100644
+--- a/src/songe/config.py
++++ b/src/songe/config.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ import json
+@@ -26,6 +28,7 @@ class Config:
+     upstream_timeout: float = 180.0  # local model load/warm deadline
+     backend: str = "auto"
+     torch_options: dict = field(default_factory=dict)
++    qwen4_options: dict = field(default_factory=dict)
+     model_ref: dict = field(default_factory=dict)
+     artifact_kind: str = ""
+     ollama_models_dir: str = ""
+@@ -385,7 +388,7 @@ class Config:
+ TRAINING_KEYS = (
+     "config_schema", "upstream", "publisher",
+     "model", "model_ref", "base_identifier", "public_model", "artifact_kind",
+-    "backend", "torch_options", "force_cpu_training", "learning",
++    "backend", "torch_options", "qwen4_options", "force_cpu_training", "learning",
+     "rank", "lora_scale", "learning_rate", "accumulation", "loss", "vocab_clip",
+     "beta", "teacher_top_k", "max_sequence", "response_tokens",
+     "hindsight_tokens", "teacher_chunk", "token_chunk",
+diff --git a/src/songe/models/library.py b/src/songe/models/library.py
+index 00506df..94f901a 100644
+--- a/src/songe/models/library.py
++++ b/src/songe/models/library.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Read-only serving inventory, independent of Songe's learner registry."""
+@@ -193,6 +195,14 @@ def scan(config):
+                 discovery._cached_path(model.get("root") or model["id"]),
+                 model.get("model_type", ""),
+             )
++        if (getattr(config, "qwen4_options", {})
++                and model["id"] == config.base_identifier):
++            from .qwen4 import validate_base
++
++            # SGLang's root is a served alias, not a host checkpoint path.
++            # Bind only the explicitly approved, pinned local base.
++            ref = ModelRef(config.upstream, model["id"], "safetensors",
++                           validate_base(config), "qwen4_moe")
+         result.append(_item(ref, loaded=True, size=model.get("sizeBytes")))
+     return result
+ 
+@@ -285,7 +295,19 @@ def support(config, ref, size, platform):
+     if not ref.path.exists():
+         return "unsupported", "Local weights are not accessible; serving only"
+     backend = resolve_kind(config, platform)
+-    available = architecture_available(ref.architecture, backend)
++    if getattr(config, "qwen4_options", {}):
++        from .qwen4 import validate_base
++
++        try:
++            base = validate_base(config)
++            if ref.path.resolve() != base:
++                return "unsupported", "Qwen4 worker only supports the approved base"
++        except ValueError as exc:
++            return "unsupported", str(exc)
++        # Capability is measured in the pinned Docker worker, not host packages.
++        available = None
++    else:
++        available = architecture_available(ref.architecture, backend)
+     if available is False:
+         return "unsupported", f"{ref.architecture} not supported yet"
+     # File bytes are a conservative lower bound, not a fitted training budget.
+diff --git a/src/songe/models/qwen4.py b/src/songe/models/qwen4.py
+new file mode 100644
+index 0000000..3a495a6
+--- /dev/null
++++ b/src/songe/models/qwen4.py
+@@ -0,0 +1,183 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Exact frozen-FP8 Qwen4/Astra contract (Apache-2.0). No GPU imports."""
++
++import hashlib
++import json
++import re
++import shutil
++from pathlib import Path
++
++BASE = "slugger2333/Qwen4-35B-A3B-FP8-Abliterated"
++REVISION = "41c3a9479477acd87ee12abe0c6f113db1c97471"
++ASTRA_SHA256 = "ec8cbefe9c9d85b659fd04ab71545f000a20971cbceaee93b7d1268291339e33"
++LAYERS = list(range(3, 40, 4))
++LEAVES = ["q_proj", "k_proj", "v_proj", "o_proj"]
++TARGET = r"(?:.*\.)?model(?:\.language_model)?\.layers\.(?:3|7|11|15|19|23|27|31|35|39)\.self_attn\.(?:q_proj|k_proj|v_proj|o_proj)"
++KEY = re.compile(
++    r"(?:base_model\.model\.)?model(?:\.language_model)?\.layers\.(\d+)\.self_attn\.(q_proj|k_proj|v_proj|o_proj)\.lora_([AB])\.weight"
++)
++# Gated Q doubles q output; it does NOT double k/v or the o input.
++GEOMETRY = {
++    "q_proj": (8192, 2048),
++    "k_proj": (512, 2048),
++    "v_proj": (512, 2048),
++    "o_proj": (2048, 4096),
++}
++
++
++def sha256(path):
++    with Path(path).open("rb") as handle:
++        return hashlib.file_digest(handle, "sha256").hexdigest()
++
++
++def enabled(config):
++    return bool(getattr(config, "qwen4_options", {}))
++
++
++def is_qwen4(directory):
++    try:
++        return json.loads(
++            (Path(directory) / "config.json").read_text(encoding="utf-8")
++        ).get("model_type") in {"qwen4_moe", "qwen4_moe_text"}
++    except (OSError, ValueError):
++        return False
++
++
++def validate_base(config):
++    options = config.qwen4_options
++    if options.get("base_revision") != REVISION or options.get("base_repo") != BASE:
++        raise ValueError("Qwen4 requires the exact approved base repository/revision")
++    base = Path(config.model).resolve()
++    # Require the actual HF immutable snapshot, not an unverified renamed folder.
++    if base.name != REVISION or base.parent.name != "snapshots":
++        raise ValueError("model must resolve to the approved HF snapshots/<revision>")
++    if not is_qwen4(base):
++        raise ValueError("Expected qwen4_moe/qwen4_moe_text checkpoint")
++    if config.rank != 16 or config.lora_scale != 1:
++        raise ValueError("Qwen4 requires rank=16, lora_scale=1 (alpha=16)")
++    if config.upstream != "vllm" or config.artifact_kind not in {"", "peft-adapter"}:
++        raise ValueError("Qwen4 requires dynamic PEFT serving; merging is forbidden")
++    return base
++
++
++def validate_shapes(shapes):
++    pairs = set()
++    parameters = 0
++    for key, shape in shapes.items():
++        match = KEY.fullmatch(key)
++        if not match or int(match[1]) not in LAYERS:
++            raise ValueError(f"Unexpected Qwen4 adapter tensor: {key}")
++        output, inputs = GEOMETRY[match[2]]
++        expected = (16, inputs) if match[3] == "A" else (output, 16)
++        if tuple(shape) != expected:
++            raise ValueError(f"Wrong Qwen4 LoRA geometry: {key}: {shape} != {expected}")
++        pairs.add((int(match[1]), match[2], match[3]))
++        parameters += expected[0] * expected[1]
++    if (
++        pairs
++        != {
++            (layer, leaf, factor)
++            for layer in LAYERS
++            for leaf in LEAVES
++            for factor in "AB"
++        }
++        or len(shapes) != 80
++        or parameters != 3440640
++    ):
++        raise ValueError("Expected exactly 80 tensors / 3440640 Qwen4 parameters")
++
++
++def validate_adapter(directory, expected_hash=None):
++    directory = Path(directory)
++    weights = directory / "adapter_model.safetensors"
++    if expected_hash and sha256(weights) != expected_hash:
++        raise ValueError("Approved adapter SHA256 mismatch")
++    metadata = json.loads(
++        (directory / "adapter_config.json").read_text(encoding="utf-8")
++    )
++    if (
++        metadata.get("r") != 16
++        or metadata.get("lora_alpha") != 16
++        or metadata.get("peft_type") != "LORA"
++        or metadata.get("bias", "none") != "none"
++        or any(
++            metadata.get(k)
++            for k in (
++                "rank_pattern",
++                "alpha_pattern",
++                "modules_to_save",
++                "use_dora",
++                "use_rslora",
++            )
++        )
++    ):
++        raise ValueError("Unsupported Qwen4 adapter metadata")
++    from safetensors import safe_open
++
++    with safe_open(str(weights), framework="np", device="cpu") as handle:
++        validate_shapes(
++            {key: handle.get_slice(key).get_shape() for key in handle.keys()}
++        )
++    return metadata
++
++
++def export_adapter(source, destination):
++    """Export exact same SafeTensor bytes; retain training metadata separately."""
++    source, destination = Path(source), Path(destination)
++    metadata = validate_adapter(source)
++    original_hash = sha256(source / "adapter_model.safetensors")
++    shutil.copytree(source, destination)
++    (destination / "training_adapter_config.json").write_bytes(
++        (source / "adapter_config.json").read_bytes()
++    )
++    metadata.update(
++        target_modules=LEAVES, layers_to_transform=LAYERS, layers_pattern="layers"
++    )
++    (destination / "adapter_config.json").write_text(
++        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
++    )
++    if sha256(destination / "adapter_model.safetensors") != original_hash:
++        raise RuntimeError("Serving export changed learned weights")
++    return destination
++
++
++def assistant_labels(input_ids, prompt_ids):
++    if not input_ids or not prompt_ids or len(prompt_ids) >= len(input_ids):
++        raise ValueError("Missing assistant target or prompt")
++    if input_ids[: len(prompt_ids)] != prompt_ids:
++        raise ValueError("Native training/generation prefix mismatch")
++    return [-100] * len(prompt_ids) + list(input_ids[len(prompt_ids) :])
++
++
++def incumbent_adapter(config, version, rebuild=False):
++    """A Qwen4 rebuild still starts from the accepted learned incumbent."""
++    if not version or (rebuild and not enabled(config)):
++        return None
++    adapter = version.get("training_adapter") or version.get("adapter")
++    if (
++        enabled(config)
++        and version.get("kind") != "base"
++        and version.get("id") != "base"
++        and not adapter
++    ):
++        raise ValueError(
++            "Current Qwen4 learned adapter is missing; refusing a seed reset"
++        )
++    return adapter
++
++
++def seed_version(config, version):
++    """Initial/undo 'base' means Astra, NEVER the unadapted FP8 parent."""
++    if not enabled(config) or not (
++        version.get("id") == "base" or version.get("kind") == "base"
++    ):
++        return version
++    options = config.qwen4_options
++    return version | {
++        "id": "astra-seed",
++        "kind": "peft-adapter",
++        "identifier": options["seed_alias"],
++        "artifact": options["seed_adapter"],
++        "adapter": options["seed_adapter"],
++    }
+diff --git a/src/songe/models/qwen4_bootstrap.py b/src/songe/models/qwen4_bootstrap.py
+new file mode 100644
+index 0000000..c250a7a
+--- /dev/null
++++ b/src/songe/models/qwen4_bootstrap.py
+@@ -0,0 +1,109 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Create a NEW alpha15 Qwen4 installation, without touching existing Songe."""
++
++import argparse
++import json
++from pathlib import Path
++
++from ..config import Config
++from ..log import Store
++from . import ModelRef, registry
++from .qwen4 import ASTRA_SHA256, BASE, REVISION, sha256, validate_base
++
++
++def bootstrap(
++    *,
++    data_dir,
++    model,
++    source_dir,
++    seed_adapter,
++    upstream_url,
++    base_identifier,
++    inference_service,
++    context_window=262144,
++):
++    root = Path(data_dir).resolve()
++    if root.exists() and any(root.iterdir()):
++        raise ValueError("Bootstrap requires a NEW empty private data directory")
++    seed = Path(seed_adapter).resolve(strict=True)
++    if sha256(seed / "adapter_model.safetensors") != ASTRA_SHA256:
++        raise ValueError("Astra serving seed SHA256 mismatch")
++    config = Config(
++        model=str(Path(model).resolve(strict=True)),
++        public_model="songe/qwen4-astra",
++        base_identifier=base_identifier,
++        upstream="vllm",
++        upstream_url=upstream_url,
++        upstream_timeout=600,
++        port=7614,
++        context_window=context_window,
++        # Serving context is NOT the initial backpropagation window.
++        max_sequence=1024,
++        response_tokens=128,
++        backend="torch",
++        artifact_kind="peft-adapter",
++        rank=16,
++        lora_scale=1,
++        torch_options={
++            "device": "cuda:0",
++            "optimizer": "adamw",
++            "embedding_on_host": "off",
++            "offload_activations": "off",
++        },
++        qwen4_options={
++            "base_repo": BASE,
++            "base_revision": REVISION,
++            "trust_checkpoint_code": True,
++            "enable_thinking": False,
++            "seed_adapter": str(seed),
++            "seed_alias": "astra-ft",
++            "source_dir": str(Path(source_dir).resolve(strict=True)),
++            "data_dir": str(root),
++            "artifact_dirs": [],
++            "inference_service": inference_service,
++        },
++    )
++    validate_base(config)
++    from ..backends.qwen4_runtime import service_name
++
++    service_name(config)
++    config.save(root)
++    store = Store(root)
++    registry.migrate(config, store)
++    model_id = base_identifier
++    registry.ensure_base(
++        store,
++        model_id,
++        ModelRef(
++            "vllm", base_identifier, "safetensors", Path(config.model), "qwen4_moe"
++        ),
++    )
++    # No invented calibration or accepted version; first real worker measures.
++    return {
++        "data_dir": str(root),
++        "model_id": model_id,
++        "public_model": config.public_model,
++        "support": "pending",
++        "seed_sha256": ASTRA_SHA256,
++    }
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    for flag in (
++        "data-dir",
++        "model",
++        "source-dir",
++        "seed-adapter",
++        "upstream-url",
++        "base-identifier",
++        "inference-service",
++    ):
++        parser.add_argument("--" + flag, required=True)
++    args = parser.parse_args()
++    print(json.dumps(bootstrap(**vars(args)), indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/songe/models/registry.py b/src/songe/models/registry.py
+index b83fd5c..e9a40ef 100644
+--- a/src/songe/models/registry.py
++++ b/src/songe/models/registry.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Per-model learners over one local experience log.
+@@ -23,6 +25,7 @@ MODEL_FIELDS = {
+     "context_window",
+     "backend",
+     "torch_options",
++    "qwen4_options",
+     "max_sequence",
+     "response_tokens",
+     "token_chunk",
+diff --git a/src/songe/schedule.py b/src/songe/schedule.py
+index 6b8b72c..4803ba8 100644
+--- a/src/songe/schedule.py
++++ b/src/songe/schedule.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Work in learned idle gaps; every heavy worker is resumable and guarded."""
+@@ -522,6 +524,11 @@ class Scheduler:
+     async def start(self):
+         self.lease = (self.root / "serve.lock").open("a+")
+         acquire_lock(self.lease)
++        if getattr(self.config, "qwen4_options", {}):
++            from .backends.qwen4_runtime import cleanup
++
++            # A dead Docker CLI can leave a container holding worker.lock.
++            await cleanup(self.config)
+         recovery = (self.root / "worker.lock").open("a+")
+         try:
+             # Recover only after a former worker relinquishes its lock.
+@@ -1038,10 +1045,12 @@ class Scheduler:
+                     roomy = bool(
+                         fit and fit["max_sequence"] >= self.config.max_sequence
+                     )
+-                unloads = hasattr(self.upstream, "park") and not roomy
++                unloads = hasattr(self.upstream, "park") and (
++                    bool(getattr(self.config, "qwen4_options", {})) or not roomy
++                )
+                 if self.store.get("unloads_model") != unloads:
+                     self.store.set("unloads_model", unloads)
+-                if unloads and needs_sizing:
++                if unloads and needs_sizing and not getattr(self.config, "qwen4_options", {}):
+                     # Unload the agent's model only when that makes training
+                     # fit. Otherwise every tick would unload it, find no room
+                     # and load it again.
+@@ -1174,6 +1183,10 @@ class Scheduler:
+                     argv += ["--export-only"]
+                 if sizing:
+                     argv += ["--sizing", json.dumps(sizing)]
++                if getattr(self.config, "qwen4_options", {}):
++                    from .backends.qwen4_runtime import worker_command
++
++                    argv = worker_command(self.config, argv)
+                 self.calibrating = upgrade_calibration
+                 self.exporting = exporting
+                 self.calibration_started = time.time()
+@@ -1950,7 +1963,7 @@ class ModelScheduler(Scheduler):
+             return "hardware readings unavailable"
+         if hardware != "Will sleep when idle":
+             return flow_state(hardware).removeprefix("waiting: ")
+-        if not measuring and hasattr(self.upstream, "park"):
++        if not measuring and hasattr(self.upstream, "park") and not config.qwen4_options:
+             try:
+                 reclaimable = (
+                     await self.upstream.loaded_bytes()
+diff --git a/src/songe/sleep/prompts.py b/src/songe/sleep/prompts.py
+index 9c0bc94..2183edd 100644
+--- a/src/songe/sleep/prompts.py
++++ b/src/songe/sleep/prompts.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ import copy
+@@ -138,11 +140,14 @@ def paired_prompts(
+         + "Respond now with your own action.",
+     }
+ 
++    template = ({"enable_thinking": config.qwen4_options.get("enable_thinking", False)}
++                if getattr(config, "qwen4_options", {}) else {})
++
+     def pair():
+-        student = render(tokenizer, messages, tools)
++        student = render(tokenizer, messages, tools, **template)
+         teacher_messages = messages + ([note] if h else [])
+         try:
+-            teacher = render(tokenizer, teacher_messages, tools)
++            teacher = render(tokenizer, teacher_messages, tools, **template)
+         except UnusableStep:
+             # Strict alternating-role templates cannot append a second user.
+             # Attach the marked observation to the last user in the same context.
+@@ -155,7 +160,7 @@ def paired_prompts(
+             last_user["content"] = (
+                 (last_user.get("content") or "") + "\n\n" + note["content"]
+             )
+-            teacher = render(tokenizer, teacher_messages, tools)
++            teacher = render(tokenizer, teacher_messages, tools, **template)
+         return student, teacher
+ 
+     student, teacher = pair()
+diff --git a/src/songe/sleep/qwen4_canary.py b/src/songe/sleep/qwen4_canary.py
+new file mode 100644
+index 0000000..5f10b3d
+--- /dev/null
++++ b/src/songe/sleep/qwen4_canary.py
+@@ -0,0 +1,121 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Insert labelled synthetic test practice into a fresh, stopped installation.
++
++This does NOT run training, manufacture user corrections, bypass a gate, mark
++calibration successful, or promote weights. Start the normal service and press
++Deep Dream afterwards. Keep this test installation separate from real history.
++"""
++
++import argparse
++import json
++from contextlib import ExitStack
++from dataclasses import replace
++from pathlib import Path
++
++from ..config import Config
++from ..log import Store
++from ..models import registry
++from ..practice.pool import held_out, practice_steps
++from ..practice.store import save
++
++
++def seed_test_canary(root, model):
++    from ..platform.locking import acquire
++
++    root = Path(root)
++    with ExitStack() as stack:
++        for name in ("serve.lock", "worker.lock"):
++            handle = stack.enter_context((root / name).open("a+", encoding="utf-8"))
++            try:
++                acquire(handle)
++            except BlockingIOError:
++                raise ValueError(
++                    "Stop the new Songe service before inserting a test canary"
++                ) from None
++        return _seed_test_canary(root, model)
++
++
++def _seed_test_canary(root, model):
++    root = Path(root)
++    config = Config.load(root)
++    if not config.qwen4_options:
++        raise ValueError("Not a Qwen4 installation")
++    store = Store(root)
++    scoped = store.scoped(model)
++    if not registry.find(store, model):
++        raise ValueError("Unknown learner")
++    if scoped.nights() or scoped.get("qwen4_test_canary") or practice_steps(scoped):
++        raise ValueError("Canary requires fresh, unused training history")
++    with store.connect() as db:
++        if db.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0]:
++            raise ValueError(
++                "Canary must not be mixed into real recorded conversations"
++            )
++    # Fresh root only. Stop the Songe service before calling; do not compete
++    # with a live scheduler or change another installation's configuration.
++    config.accumulation = 2
++    config.anchor_fraction = 0.01
++    config.slice_limit = 1
++    config.response_tokens = 32
++    config.example_limit = 1
++    config.example_trained = 1
++    config.example_noise_samples = 1
++    config.save(root)
++    replace(config, model_key=model).save(root)
++    ids = {}
++    for split in (False, True):
++        signal = next(
++            f"test-canary-{i}"
++            for i in range(1000)
++            if held_out(f"test-canary-{i}") == split
++        )
++        ids["heldout" if split else "train"] = signal
++        save(
++            scoped,
++            {
++                "id": signal,
++                "signal_id": signal,
++                "drop": None,
++                "test_only": True,
++                "source": "operator synthetic Deep Dream canary",
++                "signal": {
++                    "from": "test",
++                    "source": "synthetic",
++                    "lesson": "Use the requested canary prefix.",
++                },
++                "messages": [
++                    {
++                        "role": "user",
++                        "content": "Synthetic test only: reply with canary: "
++                        + ("blue" if split else "green"),
++                    }
++                ],
++                "tools": [],
++                "teacher_note": "Synthetic test lesson, NOT user feedback: answer with the requested canary: prefix and colour only.",
++            },
++        )
++    scoped.set("qwen4_test_canary", ids)
++    registry.set_auto_dream(store, model, False)
++    return {
++        "test_only": True,
++        "training_scenes": len(practice_steps(scoped)),
++        "heldout_scenes": len(practice_steps(scoped, split="held_out")),
++        "requested_optimizer_steps": 1,
++        "promoted": False,
++    }
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--data-dir", required=True, type=Path)
++    parser.add_argument("--model-key", required=True)
++    parser.add_argument(
++        "--insert-synthetic-test-canary", required=True, action="store_true"
++    )
++    args = parser.parse_args()
++    print(json.dumps(seed_test_canary(args.data_dir, args.model_key), indent=2))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/songe/sleep/worker.py b/src/songe/sleep/worker.py
+index 31865ed..d98d68e 100644
+--- a/src/songe/sleep/worker.py
++++ b/src/songe/sleep/worker.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """Resumable learning units; reads observations and never executes user tools."""
+@@ -424,6 +426,9 @@ def run(config, store, slice_seconds=None, sizing=None, *, export_only=False):
+                 "started_at": time.time(),
+             }
+         )
++        if config.qwen4_options and store.get("qwen4_test_canary"):
++            record["test_only"] = True
++            record["test_source"] = "operator synthetic Deep Dream canary, not user corrections"
+         record["work"] = str(work)
+         store.night(night, status="running", record=record)
+         if sizing:
+@@ -512,15 +517,10 @@ def run(config, store, slice_seconds=None, sizing=None, *, export_only=False):
+         practice_token_limit = (sizing or {}).get(
+             "response_tokens", config.response_tokens
+         )
++        from ..models.qwen4 import incumbent_adapter
++
+         incumbent_version = store.version()
+-        previous_adapter = (
+-            (
+-                incumbent_version.get("training_adapter")
+-                or incumbent_version.get("adapter")
+-            )
+-            if incumbent_version and not record["rebuild"]
+-            else None
+-        )
++        previous_adapter = incumbent_adapter(config, incumbent_version, record["rebuild"])
+         if previous_adapter:
+             backend.restore(Path(previous_adapter))
+         baseline = backend.adapter_weights()
+diff --git a/src/songe/upstream/vllm.py b/src/songe/upstream/vllm.py
+index a09e277..d3e477e 100644
+--- a/src/songe/upstream/vllm.py
++++ b/src/songe/upstream/vllm.py
+@@ -1,1 +1,3 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
+ """vLLM and SGLang dynamic PEFT adapters; unload only instances requested by Songe.
+@@ -66,6 +68,8 @@ class VLLM:
+             self.flavour = "sglang"
+         elif data:
+             self.flavour = "vllm"
++        if getattr(self.config, "qwen4_options", {}) and self.flavour != "sglang":
++            raise RuntimeError("Qwen4 Astra requires SGLang qualified adapter routing")
+         return data
+ 
+     def _admin_headers(self):
+@@ -87,6 +91,8 @@ class VLLM:
+ 
+     def _bind_adapter(self, version, existing):
+         if self.flavour == "sglang" and existing.get("parent"):
++            if getattr(self.config, "qwen4_options", {}) and existing["parent"] != self.config.base_identifier:
++                raise RuntimeError("Qwen4 adapter belongs to another serving base")
+             self.routes[version["identifier"]] = {
+                 "model": f"{existing['parent']}:{version['identifier']}",
+                 "url": self.url,
+@@ -108,6 +114,15 @@ class VLLM:
+         return None
+ 
+     async def resident(self, version):
++        from ..models.qwen4 import seed_version
++
++        original = version
++        version = seed_version(self.config, version)
++        if version is not original:
++            from ..models.qwen4 import ASTRA_SHA256, sha256
++
++            if sha256(Path(version["adapter"]) / "adapter_model.safetensors") != ASTRA_SHA256:
++                raise RuntimeError("Astra serving seed SHA256 mismatch")
+         if version.get("id") == "base" or version.get("kind") == "base":
+             from .reuse import served_base
+ 
+@@ -142,6 +157,15 @@ class VLLM:
+ 
+     @guarded_load
+     async def load(self, version):
++        from ..models.qwen4 import seed_version
++
++        original = version
++        version = seed_version(self.config, version)
++        if version is not original:
++            from ..models.qwen4 import ASTRA_SHA256, sha256
++
++            if sha256(Path(version["adapter"]) / "adapter_model.safetensors") != ASTRA_SHA256:
++                raise RuntimeError("Astra serving seed SHA256 mismatch")
+         if version.get("id") == "base" or version.get("kind") == "base":
+             if not await self.resident(version):
+                 if not hasattr(self, "supervisor"):
+@@ -186,11 +210,21 @@ class VLLM:
+             self._bind_adapter(version, listed)
+ 
+     def request_model(self, version):
++        from ..models.qwen4 import seed_version
++
++        version = seed_version(self.config, version)
++        if getattr(self.config, "qwen4_options", {}):
++            return self.routes.get(version["identifier"], {}).get(
++                "model", f"{self.config.base_identifier}:{version['identifier']}"
++            )
+         return self.routes.get(version["identifier"], {}).get(
+             "model", version["identifier"]
+         )
+ 
+     def request_url(self, version):
++        from ..models.qwen4 import seed_version
++
++        version = seed_version(self.config, version)
+         return self.routes.get(version["identifier"], {}).get("url", self.url)
+ 
+     async def unload(self, version):
+@@ -221,8 +255,19 @@ class VLLM:
+ 
+     async def park(self, on_snapshot=None):
+         parked = [v | {"songe_requested": True} for v in await live_claims(self)]
++        from ..models.qwen4 import enabled
++
++        serial = enabled(self.config)
++        if serial:
++            parked.append({"identifier": "songe-qwen4-inference", "qwen4_service": True})
+         if on_snapshot:
+             on_snapshot(parked)
++        if serial:
++            from ..backends.qwen4_runtime import stop_inference
++
++            await stop_inference(self.config)
++            self.routes.clear()
++            return parked
+         # The base and other adapters belong to the user. Never sleep their runtime.
+         for item in parked:
+             await self.unload(item)
+@@ -231,6 +276,22 @@ class VLLM:
+         return parked
+ 
+     async def restore(self, parked, managed):
++        if any(item.get("qwen4_service") for item in parked):
++            from ..backends.qwen4_runtime import start_inference
++
++            await start_inference(self.config)
++            import asyncio
++            import time
++
++            deadline = time.monotonic() + self.timeout
++            while True:
++                try:
++                    await self._models()
++                    break
++                except httpx.HTTPError:
++                    if time.monotonic() >= deadline:
++                        raise
++                    await asyncio.sleep(1)
+         for item in parked:
+             if item.get("songe_requested") and item["identifier"] not in managed:
+                 await self.ensure(item)
+diff --git a/tests/test_qwen4_astra.py b/tests/test_qwen4_astra.py
+new file mode 100644
+index 0000000..f781772
+--- /dev/null
++++ b/tests/test_qwen4_astra.py
+@@ -0,0 +1,525 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""CPU contract tests; no model, Docker daemon, systemd or network used."""
++
++import json
++from pathlib import Path
++
++import httpx
++import numpy as np
++import pytest
++from safetensors.numpy import save_file
++
++from songe.backends import choose
++from songe.backends import qwen4_runtime as runtime
++from songe.config import Config
++from songe.models import qwen4
++from songe.sleep.prompts import render, response_positions
++from songe.upstream.vllm import VLLM
++
++
++def shapes():
++    return {
++        f"base_model.model.model.language_model.layers.{layer}.self_attn.{leaf}.lora_{factor}.weight": (
++            16,
++            inputs,
++        )
++        if factor == "A"
++        else (output, 16)
++        for layer in qwen4.LAYERS
++        for leaf, (output, inputs) in qwen4.GEOMETRY.items()
++        for factor in "AB"
++    }
++
++
++@pytest.fixture
++def native(tmp_path, monkeypatch):
++    base = (
++        tmp_path
++        / "models--slugger2333--Qwen4-35B-A3B-FP8-Abliterated"
++        / "snapshots"
++        / qwen4.REVISION
++    )
++    base.mkdir(parents=True)
++    (base / "config.json").write_text(
++        json.dumps({"model_type": "qwen4_moe"}), encoding="utf-8"
++    )
++    seed = tmp_path / "seed"
++    seed.mkdir()
++    save_file(
++        {key: np.ones(shape, dtype=np.float32) for key, shape in shapes().items()},
++        str(seed / "adapter_model.safetensors"),
++    )
++    (seed / "adapter_config.json").write_text(
++        json.dumps(
++            {
++                "peft_type": "LORA",
++                "r": 16,
++                "lora_alpha": 16,
++                "target_modules": qwen4.TARGET,
++            }
++        ),
++        encoding="utf-8",
++    )
++    monkeypatch.setattr(
++        qwen4, "ASTRA_SHA256", qwen4.sha256(seed / "adapter_model.safetensors")
++    )
++    data = tmp_path / "data"
++    data.mkdir()
++    source = tmp_path / "source"
++    backend_file = source / "src/songe/backends/qwen4.py"
++    backend_file.parent.mkdir(parents=True)
++    backend_file.write_text("# reviewed source fixture\n", encoding="utf-8")
++    return Config(
++        model=str(base),
++        rank=16,
++        lora_scale=1,
++        upstream="vllm",
++        base_identifier="qwen4",
++        backend="torch",
++        artifact_kind="peft-adapter",
++        qwen4_options={
++            "base_repo": qwen4.BASE,
++            "base_revision": qwen4.REVISION,
++            "seed_adapter": str(seed),
++            "seed_alias": "astra-ft",
++            "inference_service": "qwen4-fp8.service",
++            "data_dir": str(data),
++            "source_dir": str(source),
++            "trust_checkpoint_code": True,
++        },
++    )
++
++
++def test_geometry_exact_and_no_experts():
++    expected = shapes()
++    qwen4.validate_shapes(expected)
++    assert len(expected) == 80
++    assert sum(np.prod(s) for s in expected.values()) == 3440640
++    assert qwen4.GEOMETRY["q_proj"][0] + 2 * qwen4.GEOMETRY["k_proj"][0] == 9216
++    bad = dict(expected)
++    bad[next(iter(bad))] = (16, 1)
++    with pytest.raises(ValueError, match="geometry"):
++        qwen4.validate_shapes(bad)
++    bad = dict(expected)
++    bad["model.layers.3.mlp.experts.lora_A.weight"] = (16, 2048)
++    with pytest.raises(ValueError, match="Unexpected"):
++        qwen4.validate_shapes(bad)
++    with pytest.raises(ValueError, match="80 tensors"):
++        qwen4.validate_shapes(dict(list(expected.items())[1:]))
++
++
++def test_served_alias_inventory_binds_only_approved_native_base(native, monkeypatch):
++    from songe.models import library
++    import importlib
++    importlib.reload(library)  # Undo conftest's no-inventory fake for this protocol test.
++
++    monkeypatch.setattr(library.discovery, "_get", lambda url: {"data": [
++        {"id": "qwen4", "root": "qwen4", "owned_by": "sglang"},
++        {"id": "unrelated", "root": "unrelated", "owned_by": "sglang"},
++    ]})
++    items = library.scan(native)
++    assert items[0]["ref"].path == Path(native.model)
++    assert items[1]["ref"].path == Path("unrelated")
++
++
++def test_qwen4_artifacts_stay_in_rw_data_bind_mount(native, monkeypatch):
++    from songe.artifacts import storage
++    from songe.log import Store
++
++    store = Store(Path(native.qwen4_options["data_dir"]))
++    # Docker bind mounts can be reported as different volumes, even on one disk.
++    monkeypatch.setattr(storage, "volume", lambda p: str(Path(p).resolve()))
++    assert storage.artifact_root(native, store, create=False) == store.root.resolve()
++
++
++def test_base_discovery_and_fail_closed(native):
++    assert qwen4.is_qwen4(native.model)
++    assert qwen4.validate_base(native) == Path(native.model)
++    assert choose(native, None).__module__ == "songe.backends.qwen4"
++    native.qwen4_options["base_revision"] = "41c3a947"  # no silent normalization
++    with pytest.raises(ValueError, match="exact approved"):
++        qwen4.validate_base(native)
++
++
++def test_export_preserves_bytes_and_training_regex(native, tmp_path):
++    seed = Path(native.qwen4_options["seed_adapter"])
++    before = qwen4.sha256(seed / "adapter_model.safetensors")
++    destination = qwen4.export_adapter(seed, tmp_path / "export")
++    config = json.loads(
++        (destination / "adapter_config.json").read_text(encoding="utf-8")
++    )
++    assert config["target_modules"] == qwen4.LEAVES
++    assert config["layers_to_transform"] == qwen4.LAYERS
++    assert config["layers_pattern"] == "layers"
++    assert (
++        json.loads(
++            (destination / "training_adapter_config.json").read_text(encoding="utf-8")
++        )["target_modules"]
++        == qwen4.TARGET
++    )
++    assert qwen4.sha256(destination / "adapter_model.safetensors") == before
++    assert qwen4.sha256(seed / "adapter_model.safetensors") == before
++    with pytest.raises(ValueError, match="SHA256"):
++        qwen4.validate_adapter(seed, "0" * 64)
++
++
++def test_current_adapter_never_reset_on_rebuild(native):
++    current = {
++        "id": "v3",
++        "kind": "peft-adapter",
++        "training_adapter": "/accepted/training",
++        "adapter": "/accepted/serving",
++    }
++    assert qwen4.incumbent_adapter(native, current) == "/accepted/training"
++    assert (
++        qwen4.incumbent_adapter(native, current, rebuild=True) == "/accepted/training"
++    )
++    assert (
++        qwen4.incumbent_adapter(
++            native, {"id": "base-123", "kind": "base"}, rebuild=True
++        )
++        is None
++    )
++    with pytest.raises(ValueError, match="refusing a seed reset"):
++        qwen4.incumbent_adapter(
++            native, {"id": "v3", "kind": "peft-adapter"}, rebuild=True
++        )
++
++
++def test_exact_native_prefix_and_tool_targets():
++    class Tokenizer:
++        def apply_chat_template(self, messages, tools, add_generation_prompt, **kwargs):
++            text = (
++                json.dumps({"schema": tools})
++                + json.dumps(messages[:-1] if not add_generation_prompt else messages)
++                + "<assistant>"
++            )
++            if not add_generation_prompt:
++                text += json.dumps(messages[-1]) + "<end>"
++            return list(text.encode())
++
++    tokenizer = Tokenizer()
++    context = [{"role": "user", "content": "query the weather"}]
++    tools = [
++        {
++            "type": "function",
++            "function": {"name": "weather", "parameters": {"type": "object"}},
++        }
++    ]
++    target = {
++        "role": "assistant",
++        "content": None,
++        "tool_calls": [
++            {
++                "type": "function",
++                "function": {"name": "weather", "arguments": {"city": "Melbourne"}},
++            }
++        ],
++    }
++    prompt = render(tokenizer, context, tools)
++    full = tokenizer.apply_chat_template(
++        context + [target], tools=tools, add_generation_prompt=False
++    )
++    labels = qwen4.assistant_labels(full, prompt)
++    assert labels[: len(prompt)] == [-100] * len(prompt)
++    assert b'"tool_calls"' in bytes(labels[len(prompt) :])
++    assert b'"schema"' not in bytes(labels[len(prompt) :])
++    assert response_positions(prompt, full[len(prompt) :]) == slice(
++        len(prompt) - 1, len(full) - 1
++    )
++    with pytest.raises(ValueError, match="prefix mismatch"):
++        qwen4.assistant_labels(full, [99] + prompt[1:])
++
++
++@pytest.mark.asyncio
++async def test_initial_idle_load_and_undo_all_route_astra(native):
++    calls = []
++    seed = native.qwen4_options["seed_adapter"]
++
++    def handler(request):
++        calls.append((request.method, request.url.path))
++        return httpx.Response(
++            200,
++            json={
++                "data": [
++                    {"id": "qwen4", "owned_by": "sglang", "root": native.model},
++                    {
++                        "id": "astra-ft",
++                        "owned_by": "sglang",
++                        "root": seed,
++                        "parent": "qwen4",
++                    },
++                ]
++            },
++        )
++
++    upstream = VLLM(native, transport=httpx.MockTransport(handler))
++    original = {
++        "id": "base",
++        "kind": "base",
++        "identifier": "raw-base",
++        "artifact": native.model,
++        "serving": True,
++    }
++    # Initial idle requests already qualify the alias; resident/load never pick raw parent.
++    assert upstream.request_model(original) == "qwen4:astra-ft"
++    assert await upstream.resident(original)
++    await upstream.load(original)
++    assert upstream.request_model(original) == "qwen4:astra-ft"
++    learned = {
++        "id": "v1",
++        "kind": "peft-adapter",
++        "identifier": "learned",
++        "adapter": "/learned",
++        "artifact": "/learned",
++    }
++    assert qwen4.seed_version(native, learned) is learned
++    assert upstream.request_model(learned) == "qwen4:learned"
++    assert await upstream.resident(original)  # undo to initial
++    assert upstream.request_model(original) == "qwen4:astra-ft"
++    assert all(method == "GET" for method, _ in calls)
++    await upstream.close()
++
++
++@pytest.mark.asyncio
++async def test_seed_hash_corruption_refused(native):
++    upstream = VLLM(native)
++    weights = Path(native.qwen4_options["seed_adapter"]) / "adapter_model.safetensors"
++    weights.write_bytes(b"corrupted")
++    with pytest.raises(RuntimeError, match="SHA256"):
++        await upstream.resident({"id": "base", "kind": "base"})
++
++
++def test_docker_command_pinned_scoped_readonly(native):
++    argv = [
++        "/host/python",
++        "-m",
++        "songe.sleep.worker",
++        "--data-dir",
++        native.qwen4_options["data_dir"],
++        "--child",
++    ]
++    result = runtime.worker_command(native, argv)
++    assert runtime.TRAIN_IMAGE in result
++    assert "--network" in result and "none" in result
++    assert f"{native.model}:{native.model}:ro" in result
++    assert (
++        f"{native.qwen4_options['seed_adapter']}:{native.qwen4_options['seed_adapter']}:ro"
++        in result
++    )
++    assert not any("docker.sock" in part or "ADMIN" in part for part in result)
++    native.qwen4_options["artifact_dirs"] = [str(Path(native.model).parent.parent)]
++    with pytest.raises(ValueError, match="overlap"):
++        runtime.worker_command(native, argv)
++
++
++@pytest.mark.asyncio
++async def test_serial_stop_cleanup_restart_order(native, monkeypatch):
++    calls = []
++    removed = False
++
++    async def fake(*argv):
++        nonlocal removed
++        calls.append(argv)
++        if "LoadState" in " ".join(argv):
++            return "loaded"
++        if "ActiveState" in " ".join(argv):
++            return (
++                "active"
++                if any(call[:3] == ("systemctl", "--user", "start") for call in calls)
++                else "inactive"
++            )
++        if argv[:3] == ("docker", "ps", "-aq"):
++            return "" if removed else "container-id"
++        if argv[:3] == ("docker", "rm", "-f"):
++            removed = True
++        return ""
++
++    monkeypatch.setattr(runtime, "command", fake)
++    await runtime.stop_inference(native)
++    calls.append(("train",))
++    await runtime.start_inference(native)
++    assert calls.index(("systemctl", "--user", "stop", "qwen4-fp8.service")) < calls.index(
++        ("train",)
++    )
++    assert next(
++        i for i, c in enumerate(calls) if c[:3] == ("docker", "rm", "-f")
++    ) < calls.index(("systemctl", "--user", "start", "qwen4-fp8.service"))
++
++
++@pytest.mark.asyncio
++async def test_cleanup_failure_never_starts_inference(native, monkeypatch):
++    calls = []
++
++    async def failed(*argv):
++        calls.append(argv)
++        raise RuntimeError("Docker daemon unavailable")
++
++    monkeypatch.setattr(runtime, "command", failed)
++    with pytest.raises(RuntimeError, match="Docker daemon"):
++        await runtime.start_inference(native)
++    assert not any(c[:3] == ("systemctl", "--user", "start") for c in calls)
++
++
++@pytest.mark.asyncio
++async def test_park_journal_precedes_stop_failure(native, monkeypatch):
++    saved = []
++    upstream = VLLM(native)
++
++    async def fail(config):
++        assert saved and saved[0][-1]["qwen4_service"]
++        raise RuntimeError("stop failed")
++
++    monkeypatch.setattr(runtime, "stop_inference", fail)
++    with pytest.raises(RuntimeError, match="stop failed"):
++        await upstream.park(on_snapshot=lambda value: saved.append(value))
++    assert saved[0][-1]["identifier"] == "songe-qwen4-inference"
++
++
++def test_native_transformers_meta_targeting():
++    import re
++
++    import torch
++    from peft import LoraConfig, get_peft_model
++    from transformers import AutoConfig, AutoModelForCausalLM
++
++    # Meta tensors only: actual native module names/geometry, no model weights.
++    config = AutoConfig.for_model("qwen4_moe")
++    config.text_config.num_experts = 2
++    config.text_config.num_experts_per_tok = 1
++    config.text_config.vocab_size = 32
++    with torch.device("meta"):
++        model = AutoModelForCausalLM.from_config(config)
++        selected = {
++            n: tuple(m.weight.shape)
++            for n, m in model.named_modules()
++            if re.fullmatch(qwen4.TARGET, n)
++        }
++        assert len(selected) == 40
++        assert all(
++            shape == qwen4.GEOMETRY[n.rsplit(".", 1)[1]]
++            for n, shape in selected.items()
++        )
++        model.requires_grad_(False)
++        model = get_peft_model(
++            model,
++            LoraConfig(
++                r=16, lora_alpha=16, target_modules=qwen4.TARGET, task_type="CAUSAL_LM"
++            ),
++        )
++    qwen4.validate_shapes(
++        {
++            n.replace(".default", ""): tuple(p.shape)
++            for n, p in model.named_parameters()
++            if p.requires_grad
++        }
++    )
++    assert all(
++        "lora_" in n and ".self_attn." in n
++        for n, p in model.named_parameters()
++        if p.requires_grad
++    )
++    from songe.backends.qwen4 import Backend
++
++    backend = Backend.__new__(Backend)
++    backend.model, backend.trainable = model, True
++    assert hasattr(backend._decoder(), "layers")
++    with torch.device("meta"):
++        explicit = AutoModelForCausalLM.from_config(config)
++        explicit.requires_grad_(False)
++        explicit = get_peft_model(
++            explicit,
++            LoraConfig(
++                r=16,
++                lora_alpha=16,
++                target_modules=qwen4.LEAVES,
++                layers_to_transform=qwen4.LAYERS,
++                layers_pattern="layers",
++                task_type="CAUSAL_LM",
++            ),
++        )
++    expected = {
++        n: tuple(p.shape) for n, p in model.named_parameters() if p.requires_grad
++    }
++    assert {
++        n: tuple(p.shape) for n, p in explicit.named_parameters() if p.requires_grad
++    } == expected
++
++
++def test_seed_reference_preserves_learned_weights_on_error():
++    import torch
++
++    from songe.backends.qwen4 import Backend
++
++    backend = Backend.__new__(Backend)
++    backend.torch, backend.device = torch, torch.device("cpu")
++    backend.model = torch.nn.Linear(2, 2, bias=False)
++    with torch.no_grad():
++        backend.model.weight.fill_(7)
++    backend.seed_weights = {"weight": torch.ones(2, 2)}
++    backend.teacher_weights = {"weight": torch.full((2, 2), 3.0)}
++    with pytest.raises(RuntimeError, match="probe failure"):
++        with backend.base():
++            assert torch.equal(backend.model.weight, torch.ones(2, 2))
++            raise RuntimeError("probe failure")
++    assert torch.equal(backend.model.weight, torch.full((2, 2), 7.0))
++    assert torch.equal(backend.teacher_weights["weight"], torch.full((2, 2), 3.0))
++
++
++def test_bootstrap_alpha15_new_private_install(native, tmp_path, monkeypatch):
++    from songe.log import Store
++    from songe.models import qwen4_bootstrap, registry
++
++    monkeypatch.setattr(qwen4_bootstrap, "ASTRA_SHA256", qwen4.ASTRA_SHA256)
++    root = tmp_path / "fresh-install"
++    monkeypatch.delenv("SONGE_DATA_DIR", raising=False)
++    result = qwen4_bootstrap.bootstrap(
++        data_dir=root,
++        model=native.model,
++        source_dir=native.qwen4_options["source_dir"],
++        seed_adapter=native.qwen4_options["seed_adapter"],
++        upstream_url="http://127.0.0.1:8000/v1",
++        base_identifier="qwen4",
++        inference_service="qwen4-fp8.service",
++    )
++    assert result["support"] == "pending"
++    config = Config.load(root)
++    assert config.public_model == "songe/qwen4-astra"
++    assert config.context_window == 262144 and config.max_sequence == 1024
++    assert config.qwen4_options["enable_thinking"] is False
++    store = Store(root)
++    row = registry.find(store, "qwen4")
++    assert row["support"] == "pending"
++    version = store.scoped("qwen4").version()
++    assert qwen4.seed_version(config, version)["identifier"] == "astra-ft"
++    assert (
++        registry.model_config(config, store, "qwen4").qwen4_options
++        == config.qwen4_options
++    )
++    from songe.practice.pool import practice_steps
++    from songe.sleep.qwen4_canary import seed_test_canary
++
++    canary = seed_test_canary(root, "qwen4")
++    assert canary == {
++        "test_only": True,
++        "training_scenes": 1,
++        "heldout_scenes": 1,
++        "requested_optimizer_steps": 1,
++        "promoted": False,
++    }
++    assert store.scoped("qwen4").get("qwen4_test_canary")
++    assert len(practice_steps(store.scoped("qwen4"))) == 1
++    assert registry.model_config(Config.load(root), store, "qwen4").accumulation == 2
++    with pytest.raises(ValueError, match="fresh"):
++        seed_test_canary(root, "qwen4")
++    with pytest.raises(ValueError, match="NEW empty"):
++        qwen4_bootstrap.bootstrap(
++            data_dir=root,
++            model=native.model,
++            source_dir=native.qwen4_options["source_dir"],
++            seed_adapter=native.qwen4_options["seed_adapter"],
++            upstream_url="http://127.0.0.1:8000/v1",
++            base_identifier="qwen4",
++            inference_service="qwen4-fp8.service",
++        )
