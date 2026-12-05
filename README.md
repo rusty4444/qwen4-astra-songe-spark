@@ -75,9 +75,10 @@ silently counted as a portable CPU-suite pass.
 
 ## Optional research (not deployed)
 
-[Recurrent-depth/Looped Qwen4 feasibility](docs/recurrent-depth.md) reviews the
-published quality gains, per-problem regressions, throughput cost and integration
-requirements. It is not an installation instruction or a supported runtime mode.
+[Recurrent-depth research and native FP8 GPU tests](docs/recurrent-depth.md) now
+include a measured follow-up: the supplied T2/T3 bridges regressed on eight
+non-thinking arithmetic cases and were not promoted. The no-cache reference port
+is not a qualified SGLang/DFlash2 runtime or a 256K loop deployment.
 
 [Sampling candidates](docs/sampling.md) compares a community proposal with the
 model-card guidance and specifies controlled follow-up checks. No sampling change
