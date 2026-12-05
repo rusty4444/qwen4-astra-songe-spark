@@ -1,0 +1,32 @@
+Qwen4 Astra Songe Spark recipe
+Copyright 2026 Qwen4 recipe contributors
+Recipe source and documentation are distributed under Apache License 2.0.
+
+Attribution and modifications:
+- SGLang contributors: https://github.com/sgl-project/sglang (Apache-2.0).
+  lora-overlay/qwen4_lora_geometry.py is a recipe-specific runtime modification
+  of the SGLang get_hidden_dim/pool behaviour, allocating gated QKV rows for
+  Qwen4. It does not vendor the full SGLang implementation. The accompanying
+  regression test uses SGLang interfaces. This integration is not endorsed by
+  SGLang. The recipe overlay and its tests are Apache-2.0.
+- Songe upstream contributors (Apache-2.0); installed fork baseline alpha15,
+  commit 1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e. No Songe source/patch is
+  included in this release. Any future derived overlay must retain its actual
+  upstream attribution/NOTICE and carry a prominent modification notice.
+- Transformers and PEFT contributors (Hugging Face), PyTorch contributors,
+  NVIDIA GPU/container ecosystem, RadixArk DFlash2 model authors, Qwen model
+  authors and slugger2333 checkpoint publisher provide separate dependencies.
+- Hermes Agent: Nous Research, https://github.com/NousResearch/hermes-agent.
+- OpenAI Codex/Astra is the third-party teacher interface used by the pilot.
+
+The copied training modules retain their pilot logic; SPDX declarations were
+added for source publication. test_kernel_cache.py was modified to keep its
+temporary synthetic fixtures within the checkout. scripts/serve-qwen4.sh is an unchanged deployment
+snapshot. The docs, CPU contract tests and serving preflight are publication
+additions. No Songe automatic-learning implementation is claimed here.
+
+This licence applies to the recipe code/docs, not model weights, teacher outputs,
+training data, adapters or third-party trademarks. Obtain target/draft model
+licences from the respective pinned repositories. Review teacher service terms
+before collection, distillation or redistribution. No output/weight rights are
+conferred by this NOTICE. Upstream dependencies retain their own licences.

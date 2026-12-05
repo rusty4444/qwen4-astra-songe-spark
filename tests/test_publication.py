@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Bounded source-release checks, not a comprehensive secret scanner."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+IGNORED = {'.git', '.local', '__pycache__'}
+FORBIDDEN_SUFFIXES = {'.safetensors', '.bin', '.pt', '.pth', '.gguf', '.jsonl',
+                      '.log', '.zip', '.pyc', '.pem', '.key'}
+
+
+def public_files():
+    return [path for path in ROOT.rglob('*') if path.is_file()
+            and not any(part in IGNORED or part.startswith(('.pipeline-test-', '.recipe-test-'))
+                        for part in path.relative_to(ROOT).parts)]
+
+
+class PublicationTests(unittest.TestCase):
+    def test_no_bundled_artifacts_private_state_or_credentials(self):
+        for path in public_files():
+            relative = path.relative_to(ROOT)
+            with self.subTest(path=str(relative)):
+                self.assertNotIn(path.suffix, FORBIDDEN_SUFFIXES)
+                self.assertFalse(set(relative.parts) & {'private_ops', 'teacher', 'models'})
+                self.assertNotEqual(path.name, '.env')
+                self.assertNotEqual(path.name, 'auth.json')
+
+    def test_no_personal_paths_private_addresses_or_private_key_blocks(self):
+        personal_path = re.compile(r'/(?:Users|Volumes)/')
+        private_address = re.compile(r'\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b')
+        private_key = re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')
+        for path in public_files():
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                text = path.read_text(encoding='utf-8')
+                self.assertIsNone(personal_path.search(text))
+                self.assertIsNone(private_address.search(text))
+                self.assertIsNone(private_key.search(text))
+
+    def test_documented_relative_markdown_links_resolve(self):
+        for path in [ROOT / 'README.md', *(ROOT / 'docs').glob('*.md')]:
+            for link in re.findall(r'\]\(([^)]+)\)', path.read_text()):
+                if '://' not in link and not link.startswith('#'):
+                    with self.subTest(path=path.name, link=link):
+                        self.assertTrue((path.parent / link.split('#')[0]).exists())
+
+    def test_exactly_three_overlay_source_files(self):
+        self.assertEqual({path.name for path in (ROOT / 'lora-overlay').glob('*.py')},
+                         {'qwen4_lora_geometry.py', 'sitecustomize.py', 'test_geometry.py'})
+
+
+if __name__ == '__main__':
+    unittest.main()
