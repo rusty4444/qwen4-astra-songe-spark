@@ -5,7 +5,7 @@
 `bash scripts/check.sh` completed successfully on the local macOS host:
 
 - 46 training pipeline/masking/kernel-cache tests passed.
-- 22 recipe/publication/patch tests passed (68 CPU tests total).
+- 23 recipe/publication/patch/asset tests passed (69 CPU tests total).
 - Bash syntax checks passed for every supplied shell script.
 - Fake teacher/container fixtures only; no teacher API, GPU training or serving
   inference was invoked by these tests.

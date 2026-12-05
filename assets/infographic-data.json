@@ -1,0 +1,56 @@
+{
+  "title": "Qwen4 Astra + Songe — measured engineering snapshot",
+  "source_commit": "e0e255c51d14afe482a77159ac90579d33250d7e",
+  "source_documents": ["docs/benchmarks.md", "docs/live-validation.md"],
+  "image": {
+    "file": "qwen4-astra-songe-benchmarks.png",
+    "width": 1600,
+    "height": 2640,
+    "sha256": "2bd2df0c2e099377baf5a8b1fd4581ba511305124b05cdfd1f6c641216b73b85"
+  },
+  "astra_pilot": {
+    "train_examples": 128,
+    "heldout_examples": 32,
+    "training_steps": 64,
+    "content_correct": {"base": 16, "astra": 29},
+    "strict_json": {"base": 0, "astra": 8, "count": 8},
+    "tool_arguments": {"base": 4, "astra": 8, "count": 8},
+    "python_cases": {"base": 0, "astra": 8, "count": 8},
+    "arithmetic": {"base": 4, "astra": 5, "count": 8},
+    "median_decode_tokens_per_second": {"base": 64.44, "astra": 58.50},
+    "reported_decode_change_percent": -9.21,
+    "hermes_tasks_passed": {"base": 6, "astra": 6, "count": 6},
+    "hermes_total_seconds": {"base": 58.14, "astra": 67.33},
+    "actual_input_tokens_each": 259946,
+    "configured_serving_context": 262144,
+    "retrieval_canaries": {"base": 3, "astra": 3, "count": 3}
+  },
+  "songe_canary": {
+    "test_only": true,
+    "optimizer_iterations": 1,
+    "loss_finite": true,
+    "tested_scales": [1.0, 0.5],
+    "outcome": "rejected",
+    "heldout_answer_changed": false,
+    "selected_adapter": "immutable Astra seed",
+    "automatic_learning_enabled": false,
+    "candidate_adoption_proven": false
+  },
+  "looping": {"cpu_compatibility_passed": true, "gpu_benchmark_status": "pending"},
+  "artwork": {
+    "route": "Adobe Firefly web app",
+    "selected_model": "Gemini 3.1 (Nano Banana 2)",
+    "scope": "Text-free hardware accent only; data, labels and layout composited separately",
+    "original_pixels": [1376, 768],
+    "original_sha256": "3d1ccf50fce86da0aeaa992abd9d3ff196d1abc68df4fb6a1c3abaa37d3263c1",
+    "original_content_credentials_manifest": "https://cai-manifests.adobe.com/manifests/urn-c2pa-bfe1113d-9c50-4336-9318-326d8eb46c36-adobe",
+    "composite_is_original_c2pa_file": false
+  },
+  "limitations": [
+    "Small synthetic held-out pilot, not broad quality evidence",
+    "Median decode slowed after Astra teaching",
+    "Long-context test is admission plus three-canary retrieval, not whole-context reasoning",
+    "Songe candidate was rejected; adoption and unattended operation remain unproven",
+    "Recurrent-depth GPU results were pending when this snapshot was produced"
+  ]
+}

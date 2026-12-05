@@ -80,5 +80,6 @@ variance and hardware/software/cache conditions, include independently authored
 holdouts, real tool-call workloads, arithmetic regressions and long-context
 retrieval, and measure TTFT/throughput/memory under realistic concurrency. Songe
 learning must be separately measured against its starting seed/current adapter,
-not silently against a weaker raw-model baseline. No automatic-learning result
-has been established by this publication task.
+not silently against a weaker raw-model baseline. The subsequent native Songe
+canary trained and rejected its candidate; [live validation](live-validation.md)
+records that result and post-rejection recovery, not candidate-adoption proof.

@@ -44,6 +44,14 @@ variant separately retrieved three canaries from an actual 259,946-token input.
 It is not proof of four full-context streams or bit-exact speculative parity.
 See [benchmarks](docs/benchmarks.md) for conditions and the separate runtime run.
 
+## Benchmark infographic
+
+[![Qwen4 Astra and Songe: measured answer gains, slower decode, long-context retrieval and a rejected Songe update](assets/qwen4-astra-songe-benchmarks.png)](assets/qwen4-astra-songe-benchmarks.png)
+
+[Accessible description, sources and artwork provenance](assets/infographic.md) ·
+[Machine-readable snapshot](assets/infographic-data.json).
+The graphic is a fixed snapshot of `e0e255c`, not a claim of loop GPU results.
+
 ## Start here
 
 1. Read [operations and prerequisites](docs/operations.md) before changing a
