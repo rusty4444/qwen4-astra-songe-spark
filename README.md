@@ -64,6 +64,12 @@ weights, or import a GPU training framework. The separately supplied
 `lora-overlay/test_geometry.py` requires the pinned SGLang environment and is not
 silently counted as a portable CPU-suite pass.
 
+## Optional research (not deployed)
+
+[Recurrent-depth/Looped Qwen4 feasibility](docs/recurrent-depth.md) reviews the
+published quality gains, per-problem regressions, throughput cost and integration
+requirements. It is not an installation instruction or a supported runtime mode.
+
 ## Pins and scope
 
 | Component | Reference |
