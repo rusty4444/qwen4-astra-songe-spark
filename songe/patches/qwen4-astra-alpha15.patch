@@ -1,12 +1,13 @@
 diff --git a/pyproject.toml b/pyproject.toml
-index 5f668e0..c066e8b 100644
 --- a/pyproject.toml
 +++ b/pyproject.toml
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  [build-system]
-@@ -43,6 +45,8 @@ dependencies = [
+ requires = ["hatchling"]
+ build-backend = "hatchling.build"
+@@ -43,6 +45,8 @@
  ]
  
  [project.optional-dependencies]
@@ -16,35 +17,42 @@ index 5f668e0..c066e8b 100644
      "mlx>=0.32.4,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
      "mlx-lm>=0.32,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
 diff --git a/src/songe/artifacts/__init__.py b/src/songe/artifacts/__init__.py
-index 592766f..56c4bb4 100644
 --- a/src/songe/artifacts/__init__.py
 +++ b/src/songe/artifacts/__init__.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Publish immutable PEFT and GGUF artifacts using maintained converters."""
-@@ -149,7 +151,11 @@ def export(
-             result = staging / "adapter"
-             from ..models.inkling import convert_adapter, is_inkling2
  
--            if is_inkling2(base):
+ import json
+@@ -147,7 +149,16 @@
+     try:
+         if kind == "peft-adapter":
+             result = staging / "adapter"
+-            shutil.copytree(adapter, result)
++            from ..models.inkling import convert_adapter, is_inkling2
++
 +            from ..models.qwen4 import export_adapter, is_qwen4
 +
 +            if is_qwen4(base):
 +                export_adapter(adapter, result)
 +            elif is_inkling2(base):
-                 convert_adapter(adapter, result)
-             else:
-                 shutil.copytree(adapter, result)
++                convert_adapter(adapter, result)
++            else:
++                shutil.copytree(adapter, result)
+         else:
+             tools = tools or fetch(platform)
+             result = staging / "model.gguf"
 diff --git a/src/songe/artifacts/storage.py b/src/songe/artifacts/storage.py
-index 8baadd0..c8e09bf 100644
 --- a/src/songe/artifacts/storage.py
 +++ b/src/songe/artifacts/storage.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Owned artifact space, separate from the small experience database."""
-@@ -70,6 +72,15 @@ def require_publish_volume(scratch, destination):
+ 
+ import json
+@@ -70,6 +72,15 @@
  
  def artifact_root(config, store, *, create=True):
      """Prefer the library volume. LM Studio must never see scratch models."""
@@ -61,14 +69,15 @@ index 8baadd0..c8e09bf 100644
          config.models_dir
          if config.upstream == "lmstudio"
 diff --git a/src/songe/backends/__init__.py b/src/songe/backends/__init__.py
-index 7ca51bb..5efd787 100644
 --- a/src/songe/backends/__init__.py
 +++ b/src/songe/backends/__init__.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Lazy backend selection; serving does not import a training framework."""
-@@ -52,6 +54,10 @@ def resolve_kind(config, platform):
+ 
+ from contextlib import AbstractContextManager
+@@ -52,6 +54,10 @@
  
  
  def choose(config, platform):
@@ -81,7 +90,6 @@ index 7ca51bb..5efd787 100644
      else:
 diff --git a/src/songe/backends/qwen4.py b/src/songe/backends/qwen4.py
 new file mode 100644
-index 0000000..204b59f
 --- /dev/null
 +++ b/src/songe/backends/qwen4.py
 @@ -0,0 +1,185 @@
@@ -272,7 +280,6 @@ index 0000000..204b59f
 +        )
 diff --git a/src/songe/backends/qwen4_runtime.py b/src/songe/backends/qwen4_runtime.py
 new file mode 100644
-index 0000000..b71f356
 --- /dev/null
 +++ b/src/songe/backends/qwen4_runtime.py
 @@ -0,0 +1,171 @@
@@ -448,14 +455,36 @@ index 0000000..b71f356
 +        )
 +    return command + [TRAIN_IMAGE] + argv[1:]
 diff --git a/src/songe/backends/torch.py b/src/songe/backends/torch.py
-index e89748f..fdc9601 100644
 --- a/src/songe/backends/torch.py
 +++ b/src/songe/backends/torch.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Lazy-imported transformers/PEFT backend with a shared frozen teacher.
-@@ -428,7 +430,7 @@ class TorchBackend:
+ 
+ The transformer runs once per student rollout. Checkpointed head chunks avoid
+@@ -16,6 +18,7 @@
+ from pathlib import Path
+ 
+ from ..sleep.prompts import paired_prompts, response_positions
++from ..models.inkling import INKLING_VLLM_TARGETS
+ from .reference import TAIL_FLOOR
+ 
+ 
+@@ -273,7 +276,11 @@
+                     r=config.rank,
+                     lora_alpha=config.rank * config.lora_scale,
+                     lora_dropout=0.0,
+-                    target_modules="all-linear",
++                    target_modules=(
++                        INKLING_VLLM_TARGETS
++                        if model_config.model_type == "inkling2_loop"
++                        else "all-linear"
++                    ),
+                     exclude_modules=(
+                         packed_experts.LORA_EXCLUDE if self.packed_experts else None
+                     ),
+@@ -423,7 +430,7 @@
          with self.torch.no_grad():
              for start in range(0, len(ids), self.config.teacher_chunk):
                  self.check()
@@ -464,7 +493,7 @@ index e89748f..fdc9601 100644
                      input_ids=self.torch.tensor(
                          [ids[start : start + self.config.teacher_chunk]],
                          device=self.device,
-@@ -495,11 +497,13 @@ class TorchBackend:
+@@ -490,11 +497,13 @@
              for state in states:
                  vars(state).pop("update", None)
  
@@ -480,7 +509,7 @@ index e89748f..fdc9601 100644
              .last_hidden_state
          )
  
-@@ -633,7 +637,7 @@ class TorchBackend:
+@@ -628,7 +637,7 @@
              for start in range(0, len(ids), self.config.teacher_chunk):
                  self.check()
                  end = min(len(ids), start + self.config.teacher_chunk)
@@ -489,7 +518,7 @@ index e89748f..fdc9601 100644
                      input_ids=self.torch.tensor([ids[start:end]], device=self.device),
                      past_key_values=past,
                      use_cache=True,
-@@ -774,8 +778,7 @@ class TorchBackend:
+@@ -769,8 +778,7 @@
                  self._window_only, past = True, None
              inputs = self.torch.tensor([tail + y[:-1]], device=self.device)
              hidden = (
@@ -499,7 +528,7 @@ index e89748f..fdc9601 100644
                      input_ids=inputs,
                      past_key_values=past,
                      use_cache=past is not None,
-@@ -787,8 +790,9 @@ class TorchBackend:
+@@ -782,8 +790,9 @@
  
              def head_loss(student_h, teacher_h):
                  self.check()
@@ -512,14 +541,15 @@ index e89748f..fdc9601 100644
                      self.head(student_h),
                      teacher,
 diff --git a/src/songe/config.py b/src/songe/config.py
-index aee85e0..9d6f20a 100644
 --- a/src/songe/config.py
 +++ b/src/songe/config.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  import json
-@@ -26,6 +28,7 @@ class Config:
+ import tomllib
+ from dataclasses import asdict, dataclass, field, fields
+@@ -26,6 +28,7 @@
      upstream_timeout: float = 180.0  # local model load/warm deadline
      backend: str = "auto"
      torch_options: dict = field(default_factory=dict)
@@ -527,7 +557,7 @@ index aee85e0..9d6f20a 100644
      model_ref: dict = field(default_factory=dict)
      artifact_kind: str = ""
      ollama_models_dir: str = ""
-@@ -385,7 +388,7 @@ class Config:
+@@ -385,7 +388,7 @@
  TRAINING_KEYS = (
      "config_schema", "upstream", "publisher",
      "model", "model_ref", "base_identifier", "public_model", "artifact_kind",
@@ -536,15 +566,118 @@ index aee85e0..9d6f20a 100644
      "rank", "lora_scale", "learning_rate", "accumulation", "loss", "vocab_clip",
      "beta", "teacher_top_k", "max_sequence", "response_tokens",
      "hindsight_tokens", "teacher_chunk", "token_chunk",
+diff --git a/src/songe/models/inkling.py b/src/songe/models/inkling.py
+new file mode 100644
+--- /dev/null
++++ b/src/songe/models/inkling.py
+@@ -0,0 +1,97 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""Inkling-2 PEFT module names accepted by vLLM's Inkling implementation.
++
++Transformers exposes these projections under ``model.language_model.layers.N``.
++The native checkpoint/vLLM export uses ``model.llm.layers.N.attn``; vLLM maps
++that prefix to its runtime ``model.layers.N.attn`` tree while loading. Only the
++seven linear targets below are wrapped by vLLM's LoRA implementation.
++"""
++
++import json
++import re
++import shutil
++from pathlib import Path
++
++
++# PEFT suffix -> vLLM module name. Keep this list in sync with vLLM's
++# Inkling2 packed_modules_mapping and wo_ud/attn_sink_proj registrations.
++INKLING_VLLM_MODULES = {
++    "q_proj.linear": "wq_du",
++    "relative_position_bias.linear": "wr_du",
++    "o_proj.gate_proj": "gate_attn",
++    "sink_proj": "attn_sink_proj",
++    "k_proj.linear": "wk_dv",
++    "v_proj.linear": "wv_dv",
++    "o_proj.linear": "wo_ud",
++}
++INKLING_VLLM_TARGETS = tuple(f"self_attn.{name}" for name in INKLING_VLLM_MODULES)
++
++_MODULE_RE = re.compile(
++    r"^(?P<prefix>(?:base_model\.model\.)?)model\.language_model\.layers\."
++    r"(?P<layer>\d+)\.self_attn\.(?P<source>q_proj\.linear|"
++    r"relative_position_bias\.linear|o_proj\.gate_proj|sink_proj|"
++    r"k_proj\.linear|v_proj\.linear|o_proj\.linear)\."
++    r"(?P<factor>lora_[AB])\.weight$"
++)
++
++
++def is_inkling2(model_directory):
++    """Return whether a local checkpoint is the supported Inkling-2 family."""
++    try:
++        config = json.loads((Path(model_directory) / "config.json").read_text())
++    except (FileNotFoundError, json.JSONDecodeError):
++        return False
++    return config.get("model_type") == "inkling2_loop"
++
++
++def convert_key(key):
++    """Convert one PEFT tensor key, raising rather than dropping unknown LoRAs."""
++    match = _MODULE_RE.fullmatch(key)
++    if match is None:
++        raise ValueError(f"Inkling module cannot be served by vLLM: {key}")
++    target = INKLING_VLLM_MODULES[match["source"]]
++    return (
++        f"{match['prefix']}model.llm.layers.{match['layer']}.attn."
++        f"{target}.{match['factor']}.weight"
++    )
++
++
++def convert_adapter(source, destination):
++    """Copy an Inkling PEFT adapter, rewriting only its vLLM-servable tensors."""
++    source, destination = Path(source), Path(destination)
++    config = json.loads((source / "adapter_config.json").read_text())
++    if config.get("peft_type") != "LORA":
++        raise ValueError("Inkling vLLM export expects a PEFT LoRA adapter")
++    if config.get("rank_pattern") or config.get("alpha_pattern"):
++        raise ValueError("Inkling vLLM export does not support rank/alpha patterns")
++
++    from safetensors import safe_open
++    from safetensors.torch import load_file, save_file
++
++    weight_path = source / "adapter_model.safetensors"
++    with safe_open(weight_path, framework="pt") as handle:
++        metadata = handle.metadata()
++    tensors = load_file(weight_path)
++    converted = {}
++    pairs = {}
++    for key, tensor in tensors.items():
++        output = convert_key(key)
++        if output in converted:
++            raise ValueError(f"Inkling conversion produced duplicate key: {output}")
++        converted[output] = tensor
++        module, factor = output.rsplit(".", 2)[0], output.rsplit(".", 2)[1]
++        pairs.setdefault(module, set()).add(factor)
++    if not converted:
++        raise ValueError("Inkling adapter has no vLLM-servable LoRA tensors")
++    incomplete = [name for name, factors in pairs.items() if factors != {"lora_A", "lora_B"}]
++    if incomplete:
++        raise ValueError(f"Inkling adapter is missing LoRA A/B pairs: {incomplete}")
++
++    shutil.copytree(source, destination)
++    config["target_modules"] = sorted(set(INKLING_VLLM_MODULES.values()))
++    (destination / "adapter_config.json").write_text(
++        json.dumps(config, indent=2) + "\n", encoding="utf-8"
++    )
++    save_file(converted, str(destination / "adapter_model.safetensors"), metadata=metadata)
++    return destination
 diff --git a/src/songe/models/library.py b/src/songe/models/library.py
-index 00506df..94f901a 100644
 --- a/src/songe/models/library.py
 +++ b/src/songe/models/library.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Read-only serving inventory, independent of Songe's learner registry."""
-@@ -193,6 +195,14 @@ def scan(config):
+ 
+ import functools
+@@ -193,6 +195,14 @@
                  discovery._cached_path(model.get("root") or model["id"]),
                  model.get("model_type", ""),
              )
@@ -559,7 +692,7 @@ index 00506df..94f901a 100644
          result.append(_item(ref, loaded=True, size=model.get("sizeBytes")))
      return result
  
-@@ -285,7 +295,19 @@ def support(config, ref, size, platform):
+@@ -285,7 +295,19 @@
      if not ref.path.exists():
          return "unsupported", "Local weights are not accessible; serving only"
      backend = resolve_kind(config, platform)
@@ -582,7 +715,6 @@ index 00506df..94f901a 100644
      # File bytes are a conservative lower bound, not a fitted training budget.
 diff --git a/src/songe/models/qwen4.py b/src/songe/models/qwen4.py
 new file mode 100644
-index 0000000..3a495a6
 --- /dev/null
 +++ b/src/songe/models/qwen4.py
 @@ -0,0 +1,183 @@
@@ -771,7 +903,6 @@ index 0000000..3a495a6
 +    }
 diff --git a/src/songe/models/qwen4_bootstrap.py b/src/songe/models/qwen4_bootstrap.py
 new file mode 100644
-index 0000000..c250a7a
 --- /dev/null
 +++ b/src/songe/models/qwen4_bootstrap.py
 @@ -0,0 +1,109 @@
@@ -885,14 +1016,15 @@ index 0000000..c250a7a
 +if __name__ == "__main__":
 +    main()
 diff --git a/src/songe/models/registry.py b/src/songe/models/registry.py
-index b83fd5c..e9a40ef 100644
 --- a/src/songe/models/registry.py
 +++ b/src/songe/models/registry.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Per-model learners over one local experience log.
-@@ -23,6 +25,7 @@ MODEL_FIELDS = {
+ 
+ Discovery is read-only. Support is established by the existing guarded
+@@ -23,6 +25,7 @@
      "context_window",
      "backend",
      "torch_options",
@@ -901,14 +1033,15 @@ index b83fd5c..e9a40ef 100644
      "response_tokens",
      "token_chunk",
 diff --git a/src/songe/schedule.py b/src/songe/schedule.py
-index 6b8b72c..4803ba8 100644
 --- a/src/songe/schedule.py
 +++ b/src/songe/schedule.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Work in learned idle gaps; every heavy worker is resumable and guarded."""
-@@ -522,6 +524,11 @@ class Scheduler:
+ 
+ import asyncio
+@@ -522,6 +524,11 @@
      async def start(self):
          self.lease = (self.root / "serve.lock").open("a+")
          acquire_lock(self.lease)
@@ -920,7 +1053,7 @@ index 6b8b72c..4803ba8 100644
          recovery = (self.root / "worker.lock").open("a+")
          try:
              # Recover only after a former worker relinquishes its lock.
-@@ -1038,10 +1045,12 @@ class Scheduler:
+@@ -1038,10 +1045,12 @@
                      roomy = bool(
                          fit and fit["max_sequence"] >= self.config.max_sequence
                      )
@@ -935,7 +1068,7 @@ index 6b8b72c..4803ba8 100644
                      # Unload the agent's model only when that makes training
                      # fit. Otherwise every tick would unload it, find no room
                      # and load it again.
-@@ -1174,6 +1183,10 @@ class Scheduler:
+@@ -1174,6 +1183,10 @@
                      argv += ["--export-only"]
                  if sizing:
                      argv += ["--sizing", json.dumps(sizing)]
@@ -946,7 +1079,7 @@ index 6b8b72c..4803ba8 100644
                  self.calibrating = upgrade_calibration
                  self.exporting = exporting
                  self.calibration_started = time.time()
-@@ -1950,7 +1963,7 @@ class ModelScheduler(Scheduler):
+@@ -1950,7 +1963,7 @@
              return "hardware readings unavailable"
          if hardware != "Will sleep when idle":
              return flow_state(hardware).removeprefix("waiting: ")
@@ -956,14 +1089,15 @@ index 6b8b72c..4803ba8 100644
                  reclaimable = (
                      await self.upstream.loaded_bytes()
 diff --git a/src/songe/sleep/prompts.py b/src/songe/sleep/prompts.py
-index 9c0bc94..2183edd 100644
 --- a/src/songe/sleep/prompts.py
 +++ b/src/songe/sleep/prompts.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  import copy
-@@ -138,11 +140,14 @@ def paired_prompts(
+ import json
+ 
+@@ -138,11 +140,14 @@
          + "Respond now with your own action.",
      }
  
@@ -980,7 +1114,7 @@ index 9c0bc94..2183edd 100644
          except UnusableStep:
              # Strict alternating-role templates cannot append a second user.
              # Attach the marked observation to the last user in the same context.
-@@ -155,7 +160,7 @@ def paired_prompts(
+@@ -155,7 +160,7 @@
              last_user["content"] = (
                  (last_user.get("content") or "") + "\n\n" + note["content"]
              )
@@ -991,7 +1125,6 @@ index 9c0bc94..2183edd 100644
      student, teacher = pair()
 diff --git a/src/songe/sleep/qwen4_canary.py b/src/songe/sleep/qwen4_canary.py
 new file mode 100644
-index 0000000..5f10b3d
 --- /dev/null
 +++ b/src/songe/sleep/qwen4_canary.py
 @@ -0,0 +1,121 @@
@@ -1117,14 +1250,15 @@ index 0000000..5f10b3d
 +if __name__ == "__main__":
 +    main()
 diff --git a/src/songe/sleep/worker.py b/src/songe/sleep/worker.py
-index 31865ed..d98d68e 100644
 --- a/src/songe/sleep/worker.py
 +++ b/src/songe/sleep/worker.py
-@@ -1,1 +1,3 @@
+@@ -1,3 +1,5 @@
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
  """Resumable learning units; reads observations and never executes user tools."""
-@@ -424,6 +426,9 @@ def run(config, store, slice_seconds=None, sizing=None, *, export_only=False):
+ 
+ import argparse
+@@ -424,6 +426,9 @@
                  "started_at": time.time(),
              }
          )
@@ -1134,7 +1268,7 @@ index 31865ed..d98d68e 100644
          record["work"] = str(work)
          store.night(night, status="running", record=record)
          if sizing:
-@@ -512,15 +517,10 @@ def run(config, store, slice_seconds=None, sizing=None, *, export_only=False):
+@@ -512,15 +517,10 @@
          practice_token_limit = (sizing or {}).get(
              "response_tokens", config.response_tokens
          )
@@ -1154,33 +1288,88 @@ index 31865ed..d98d68e 100644
              backend.restore(Path(previous_adapter))
          baseline = backend.adapter_weights()
 diff --git a/src/songe/upstream/vllm.py b/src/songe/upstream/vllm.py
-index a09e277..d3e477e 100644
 --- a/src/songe/upstream/vllm.py
 +++ b/src/songe/upstream/vllm.py
-@@ -1,1 +1,3 @@
+@@ -1,4 +1,16 @@
+-"""vLLM dynamic PEFT adapters; unload only instances requested by Songe."""
 +# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
 +# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
- """vLLM and SGLang dynamic PEFT adapters; unload only instances requested by Songe.
-@@ -66,6 +68,8 @@ class VLLM:
-             self.flavour = "sglang"
-         elif data:
-             self.flavour = "vllm"
++"""vLLM and SGLang dynamic PEFT adapters; unload only instances requested by Songe.
++
++SGLang serves the same OpenAI API and runtime LoRA, with its own adapter routes
++(/load_lora_adapter, /unload_lora_adapter) and adapter selection by
++"<base>:<adapter>" model names: a bare adapter name would be served by the base.
++The server is identified by the owner its /v1/models listing reports. SGLang
++refuses adapter loads without an admin key: SGLANG_ADMIN_API_KEY, else the file
++upstream-admin-key in Songe's data directory (SONGE_DATA_DIR).
++"""
++
++import os
+ 
+ from pathlib import Path
+ 
+@@ -30,6 +42,7 @@
+         # can supply measured reclaimable bytes; unknown is conservatively 0.
+         self.memory_probe = memory_probe
+         self.routes = {}
++        self.flavour = None  # "vllm" or "sglang", from the /v1/models listing
+ 
+     def discover(self):
+         return discovery.vllm(self.url, self.transport)
+@@ -50,9 +63,66 @@
+             )
+ 
+     async def _models(self):
+-        return (await self._request("GET", "/v1/models"))["data"]
++        data = (await self._request("GET", "/v1/models"))["data"]
++        if any(m.get("owned_by") == "sglang" for m in data):
++            self.flavour = "sglang"
++        elif data:
++            self.flavour = "vllm"
 +        if getattr(self.config, "qwen4_options", {}) and self.flavour != "sglang":
 +            raise RuntimeError("Qwen4 Astra requires SGLang qualified adapter routing")
-         return data
- 
-     def _admin_headers(self):
-@@ -87,6 +91,8 @@ class VLLM:
- 
-     def _bind_adapter(self, version, existing):
-         if self.flavour == "sglang" and existing.get("parent"):
++        return data
++
++    def _admin_headers(self):
++        if self.flavour != "sglang":
++            return {}
++        key = os.environ.get("SGLANG_ADMIN_API_KEY", "").strip()
++        data_dir = os.environ.get("SONGE_DATA_DIR", "")
++        if not key and data_dir:
++            try:
++                key = (Path(data_dir) / "upstream-admin-key").read_text().strip()
++            except OSError:
++                key = ""
++        return {"Authorization": f"Bearer {key}"} if key else {}
++
++    def _lora_route(self, verb):
++        if self.flavour == "sglang":
++            return f"/{verb}_lora_adapter"
++        return f"/v1/{verb}_lora_adapter"
++
++    def _bind_adapter(self, version, existing):
++        if self.flavour == "sglang" and existing.get("parent"):
 +            if getattr(self.config, "qwen4_options", {}) and existing["parent"] != self.config.base_identifier:
 +                raise RuntimeError("Qwen4 adapter belongs to another serving base")
-             self.routes[version["identifier"]] = {
-                 "model": f"{existing['parent']}:{version['identifier']}",
-                 "url": self.url,
-@@ -108,6 +114,15 @@ class VLLM:
-         return None
++            self.routes[version["identifier"]] = {
++                "model": f"{existing['parent']}:{version['identifier']}",
++                "url": self.url,
++            }
++
++    async def _served_by_identifier(self):
++        # Servers that list their own model name instead of a host path (SGLang,
++        # or vLLM serving /model inside a container) are bound by the base
++        # identifier the installation was configured with.
++        wanted = getattr(self.config, "base_identifier", "")
++        if not wanted:
++            return None
++        try:
++            models = await self._models()
++        except (httpx.HTTPError, KeyError, TypeError, ValueError):
++            return None
++        if any(m.get("id") == wanted and not m.get("parent") for m in models):
++            return {"model": wanted, "url": self.url}
++        return None
  
      async def resident(self, version):
 +        from ..models.qwen4 import seed_version
@@ -1195,7 +1384,29 @@ index a09e277..d3e477e 100644
          if version.get("id") == "base" or version.get("kind") == "base":
              from .reuse import served_base
  
-@@ -142,6 +157,15 @@ class VLLM:
+@@ -62,6 +132,8 @@
+                 binding = await served_base(
+                     self.config, version, transport=self.transport, url=self.url
+                 )
++            if not binding:
++                binding = await self._served_by_identifier()
+             if binding:
+                 self.routes[version["identifier"]] = binding
+                 return True
+@@ -70,6 +142,7 @@
+             (m for m in await self._models() if m["id"] == version["identifier"]), None
+         )
+         if existing is None:
++            self.routes.pop(version["identifier"], None)
+             return False
+         adapter = Path(version.get("adapter") or version["artifact"]).resolve()
+         if (
+@@ -79,10 +152,20 @@
+             raise RuntimeError(
+                 f"vLLM identifier {version['identifier']} already refers to other weights"
+             )
++        self._bind_adapter(version, existing)
+         return True
  
      @guarded_load
      async def load(self, version):
@@ -1211,8 +1422,34 @@ index a09e277..d3e477e 100644
          if version.get("id") == "base" or version.get("kind") == "base":
              if not await self.resident(version):
                  if not hasattr(self, "supervisor"):
-@@ -186,11 +210,21 @@ class VLLM:
-             self._bind_adapter(version, listed)
+@@ -102,24 +185,46 @@
+                 raise RuntimeError(
+                     f"vLLM identifier {version['identifier']} already refers to other weights"
+                 )
++            self._bind_adapter(version, existing)
+             return
+         await admit_load(self, version)
+         claim(self, version)
+         await self._request(
+             "POST",
+-            "/v1/load_lora_adapter",
++            self._lora_route("load"),
++            headers=self._admin_headers(),
+             json={
+                 "lora_name": version["identifier"],
+                 "lora_path": adapter,
+             },
+         )
++        if self.flavour == "sglang":
++            listed = next(
++                (m for m in await self._models() if m["id"] == version["identifier"]),
++                None,
++            )
++            if listed is None:
++                raise RuntimeError(
++                    f"SGLang did not list adapter {version['identifier']} after loading it"
++                )
++            self._bind_adapter(version, listed)
  
      def request_model(self, version):
 +        from ..models.qwen4 import seed_version
@@ -1233,7 +1470,21 @@ index a09e277..d3e477e 100644
          return self.routes.get(version["identifier"], {}).get("url", self.url)
  
      async def unload(self, version):
-@@ -221,8 +255,19 @@ class VLLM:
+@@ -132,10 +237,12 @@
+         if still_owned:
+             await self._request(
+                 "POST",
+-                "/v1/unload_lora_adapter",
++                self._lora_route("unload"),
++                headers=self._admin_headers(),
+                 json={"lora_name": version["identifier"]},
+             )
+         self.owned.pop(version["identifier"], None)
++        self.routes.pop(version["identifier"], None)
+ 
+     async def ensure(self, version):
+         try:
+@@ -148,8 +255,19 @@
  
      async def park(self, on_snapshot=None):
          parked = [v | {"songe_requested": True} for v in await live_claims(self)]
@@ -1253,7 +1504,7 @@ index a09e277..d3e477e 100644
          # The base and other adapters belong to the user. Never sleep their runtime.
          for item in parked:
              await self.unload(item)
-@@ -231,6 +276,22 @@ class VLLM:
+@@ -158,6 +276,22 @@
          return parked
  
      async def restore(self, parked, managed):
@@ -1276,9 +1527,108 @@ index a09e277..d3e477e 100644
          for item in parked:
              if item.get("songe_requested") and item["identifier"] not in managed:
                  await self.ensure(item)
+diff --git a/tests/test_inkling_vllm_adapter.py b/tests/test_inkling_vllm_adapter.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_inkling_vllm_adapter.py
+@@ -0,0 +1,95 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++import json
++import tempfile
++import unittest
++from pathlib import Path
++
++import torch
++from safetensors.torch import load_file, save_file
++
++from songe.models.inkling import (
++    INKLING_VLLM_MODULES,
++    INKLING_VLLM_TARGETS,
++    convert_adapter,
++    convert_key,
++    is_inkling2,
++)
++
++
++class InklingVLLMAdapterTest(unittest.TestCase):
++    def setUp(self):
++        self.temporary = tempfile.TemporaryDirectory()
++        self.root = Path(self.temporary.name)
++        self.source = self.root / "raw"
++        self.source.mkdir()
++        self.config = {
++            "peft_type": "LORA",
++            "task_type": "CAUSAL_LM",
++            "r": 2,
++            "lora_alpha": 4,
++            "target_modules": list(INKLING_VLLM_TARGETS),
++            "rank_pattern": {},
++            "alpha_pattern": {},
++        }
++        (self.source / "adapter_config.json").write_text(json.dumps(self.config))
++        self.tensors = {}
++        for index, source in enumerate(INKLING_VLLM_MODULES, 1):
++            for factor in ("lora_A", "lora_B"):
++                key = (
++                    "base_model.model.model.language_model.layers.6.self_attn."
++                    f"{source}.{factor}.weight"
++                )
++                self.tensors[key] = torch.full((2, 3), float(index), dtype=torch.float32)
++        save_file(self.tensors, str(self.source / "adapter_model.safetensors"))
++
++    def tearDown(self):
++        self.temporary.cleanup()
++
++    def test_key_mapping_uses_vllm_model_prefix(self):
++        key = (
++            "base_model.model.model.language_model.layers.6.self_attn."
++            "q_proj.linear.lora_A.weight"
++        )
++        self.assertEqual(
++            convert_key(key),
++            "base_model.model.model.llm.layers.6.attn.wq_du.lora_A.weight",
++        )
++
++    def test_adapter_round_trip_preserves_values_and_metadata(self):
++        destination = self.root / "exported"
++        convert_adapter(self.source, destination)
++        converted = load_file(destination / "adapter_model.safetensors")
++        self.assertEqual(len(converted), len(self.tensors))
++        for key, tensor in self.tensors.items():
++            self.assertTrue(torch.equal(converted[convert_key(key)], tensor))
++        config = json.loads((destination / "adapter_config.json").read_text())
++        self.assertEqual(config["r"], 2)
++        self.assertEqual(config["lora_alpha"], 4)
++        self.assertEqual(
++            config["target_modules"], sorted(set(INKLING_VLLM_MODULES.values()))
++        )
++
++    def test_unsupported_training_modules_are_rejected(self):
++        key = (
++            "base_model.model.model.language_model.layers.6."
++            "mlp_message_gate.down_proj.lora_A.weight"
++        )
++        with self.assertRaisesRegex(ValueError, "cannot be served"):
++            convert_key(key)
++
++    def test_rank_patterns_are_not_silently_misapplied(self):
++        config = dict(self.config, rank_pattern={"q_proj": 8})
++        (self.source / "adapter_config.json").write_text(json.dumps(config))
++        with self.assertRaisesRegex(ValueError, "rank/alpha patterns"):
++            convert_adapter(self.source, self.root / "exported")
++
++    def test_model_detection_is_narrow(self):
++        (self.root / "config.json").write_text('{"model_type":"inkling2_loop"}')
++        self.assertTrue(is_inkling2(self.root))
++        (self.root / "config.json").write_text('{"model_type":"qwen3_5"}')
++        self.assertFalse(is_inkling2(self.root))
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/tests/test_qwen4_astra.py b/tests/test_qwen4_astra.py
 new file mode 100644
-index 0000000..f781772
 --- /dev/null
 +++ b/tests/test_qwen4_astra.py
 @@ -0,0 +1,525 @@
@@ -1807,3 +2157,185 @@ index 0000000..f781772
 +            base_identifier="qwen4",
 +            inference_service="qwen4-fp8.service",
 +        )
+diff --git a/tests/test_vllm_sglang.py b/tests/test_vllm_sglang.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_vllm_sglang.py
+@@ -0,0 +1,125 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""SGLang flavour of the vLLM upstream: adapter routes, "base:adapter" selection and base binding."""
++
++import json
++
++import httpx
++import pytest
++
++from songe.config import Config
++from songe.upstream import protection
++from songe.upstream.vllm import VLLM
++
++
++@pytest.fixture(autouse=True)
++def measured_memory(monkeypatch):
++    from types import SimpleNamespace
++
++    from songe.platform import Memory
++
++    monkeypatch.setattr(
++        protection,
++        "current",
++        lambda: SimpleNamespace(
++            name="test", memory=lambda: Memory(10**9, 9 * 10**8), accelerators=lambda: []
++        ),
++    )
++
++
++def make_config(tmp_path, base="thinkingmachines/Inkling-2-Mini"):
++    return Config(
++        model=str(tmp_path / "local/model"),
++        public_model="songe/Inkling-2-Mini",
++        base_identifier=base,
++        upstream="vllm",
++        upstream_url="http://127.0.0.1:8020/v1",
++    )
++
++
++def fake_server(owner, base="thinkingmachines/Inkling-2-Mini"):
++    models = [{"id": base, "root": base if owner == "sglang" else "/model", "parent": None, "owned_by": owner}]
++    calls = []
++
++    def handler(request):
++        body = json.loads(request.content) if request.content else None
++        calls.append((request.method, request.url.path, body))
++        path = request.url.path
++        if path == "/v1/models":
++            return httpx.Response(200, json={"object": "list", "data": list(models)})
++        loads = {"sglang": "/load_lora_adapter", "vllm": "/v1/load_lora_adapter"}[owner]
++        unloads = {"sglang": "/unload_lora_adapter", "vllm": "/v1/unload_lora_adapter"}[owner]
++        if path == loads:
++            models.append(
++                {"id": body["lora_name"], "root": body["lora_path"], "parent": base, "owned_by": owner}
++            )
++            return httpx.Response(200, json={"success": True})
++        if path == unloads:
++            models[:] = [m for m in models if m["id"] != body["lora_name"]]
++            return httpx.Response(200, json={"success": True})
++        return httpx.Response(404, json={"detail": "Not Found"})
++
++    return models, calls, handler
++
++
++async def test_sglang_adapter_routes_and_model_selection(tmp_path):
++    models, calls, handler = fake_server("sglang")
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(handler))
++    version = {"identifier": "songe/night-1", "artifact": str(tmp_path / "adapter")}
++    assert upstream.request_model(version) == "songe/night-1"
++    await upstream.load(version)
++    assert upstream.flavour == "sglang"
++    assert ("POST", "/load_lora_adapter", {"lora_name": "songe/night-1", "lora_path": str(tmp_path / "adapter")}) in calls
++    assert not any(path.startswith("/v1/load") for _, path, _ in calls)
++    assert upstream.request_model(version) == "thinkingmachines/Inkling-2-Mini:songe/night-1"
++    assert upstream.request_url(version) == "http://127.0.0.1:8020/v1"
++    await upstream.ensure(version)  # resident: no second load
++    assert sum(path == "/load_lora_adapter" for _, path, _ in calls) == 1
++    await upstream.unload(version)
++    assert ("POST", "/unload_lora_adapter", {"lora_name": "songe/night-1"}) in calls
++    assert upstream.request_model(version) == "songe/night-1"
++    assert [m["id"] for m in models] == ["thinkingmachines/Inkling-2-Mini"]
++    await upstream.close()
++
++
++async def test_sglang_route_is_dropped_when_the_adapter_disappears(tmp_path):
++    models, calls, handler = fake_server("sglang")
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(handler))
++    version = {"identifier": "songe/night-2", "artifact": str(tmp_path / "adapter")}
++    await upstream.load(version)
++    models[:] = models[:1]  # the server restarted without it
++    assert await upstream.resident(version) is False
++    assert upstream.request_model(version) == "songe/night-2"
++    await upstream.close()
++
++
++async def test_vllm_keeps_v1_adapter_routes_and_bare_names(tmp_path):
++    models, calls, handler = fake_server("vllm")
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(handler))
++    version = {"identifier": "songe/night-1", "artifact": str(tmp_path / "adapter")}
++    await upstream.load(version)
++    assert upstream.flavour == "vllm"
++    assert any(path == "/v1/load_lora_adapter" for _, path, _ in calls)
++    assert upstream.request_model(version) == "songe/night-1"
++    await upstream.unload(version)
++    assert any(path == "/v1/unload_lora_adapter" for _, path, _ in calls)
++    await upstream.close()
++
++
++@pytest.mark.parametrize("owner", ["sglang", "vllm"])
++async def test_base_bound_by_configured_identifier(tmp_path, owner):
++    _, _, handler = fake_server(owner)
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(handler))
++    base = {"id": "base", "kind": "base", "identifier": "Inkling-2-Mini-ed40e7d",
++            "artifact": str(tmp_path / "local/model")}
++    assert await upstream.resident(base) is True
++    assert upstream.request_model(base) == "thinkingmachines/Inkling-2-Mini"
++
++
++async def test_base_not_bound_to_another_model(tmp_path):
++    _, _, handler = fake_server("sglang", base="someone/Other-Model")
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(handler))
++    base = {"id": "base", "kind": "base", "identifier": "Inkling-2-Mini-ed40e7d",
++            "artifact": str(tmp_path / "local/model")}
++    assert await upstream.resident(base) is False
++    assert upstream.request_model(base) == "Inkling-2-Mini-ed40e7d"
+diff --git a/tests/test_vllm_sglang_admin.py b/tests/test_vllm_sglang_admin.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_vllm_sglang_admin.py
+@@ -0,0 +1,47 @@
++# Modified for Qwen4 FP8/Astra integration by recipe contributors (2026).
++# SPDX-License-Identifier: Apache-2.0; upstream Songe: Sous Labs.
++"""SGLang admin key on the adapter routes only (env first, then SONGE_DATA_DIR/upstream-admin-key)."""
++
++import httpx
++import pytest
++
++from songe.upstream.vllm import VLLM
++from tests.test_vllm_sglang import fake_server, make_config, measured_memory  # noqa: F401
++
++
++@pytest.mark.parametrize("source", ["env", "file", "none"])
++async def test_sglang_admin_key_on_adapter_routes(tmp_path, monkeypatch, source):
++    monkeypatch.delenv("SGLANG_ADMIN_API_KEY", raising=False)
++    monkeypatch.setenv("SONGE_DATA_DIR", str(tmp_path))
++    if source == "env":
++        monkeypatch.setenv("SGLANG_ADMIN_API_KEY", "k-env")
++    elif source == "file":
++        (tmp_path / "upstream-admin-key").write_text("k-file\n")
++    models, calls, handler = fake_server("sglang")
++    seen = []
++
++    def recording(request):
++        seen.append((request.url.path, request.headers.get("authorization")))
++        return handler(request)
++
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(recording))
++    version = {"identifier": "songe/night-1", "artifact": str(tmp_path / "adapter")}
++    await upstream.load(version)
++    await upstream.unload(version)
++    want = {"env": "Bearer k-env", "file": "Bearer k-file", "none": None}[source]
++    assert [h for p, h in seen if p in ("/load_lora_adapter", "/unload_lora_adapter")] == [want, want]
++    assert all(h is None for p, h in seen if p == "/v1/models")
++
++
++async def test_vllm_never_sends_the_admin_key(tmp_path, monkeypatch):
++    monkeypatch.setenv("SGLANG_ADMIN_API_KEY", "k-env")
++    models, calls, handler = fake_server("vllm")
++    seen = []
++
++    def recording(request):
++        seen.append(request.headers.get("authorization"))
++        return handler(request)
++
++    upstream = VLLM(make_config(tmp_path), transport=httpx.MockTransport(recording))
++    await upstream.load({"identifier": "songe/night-1", "artifact": str(tmp_path / "adapter")})
++    assert seen and all(h is None for h in seen)

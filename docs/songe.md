@@ -12,19 +12,26 @@ its README and `pyproject.toml` project URLs. Songe is Apache-2.0; retain its
 LICENSE and notices when applying or redistributing modifications.
 
 [`qwen4-astra-alpha15.patch`](../songe/patches/qwen4-astra-alpha15.patch) contains
-18 code/test/project files, derived from the installed alpha15 source snapshot
-identified as `1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e`. Locally that snapshot
-was imported as `3a1812d`; the reviewed implementation ended at `cf09cb8`.
-**These last two identifiers are private-workspace provenance, not upstream
-commits to fetch.** The original upstream `1183d42...` Git object is absent from
-the local snapshot repository. Patch applicability to that original upstream
-object has NOT been established; applicability to the imported snapshot has.
-No raw private Git history is distributed.
+22 code/test/project files against the **actual official upstream alpha15 commit
+`1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e`**. Checkout, `git apply --check`,
+application and all 22 result hashes were verified using a clean export of that
+exact commit. All 222 files under `src`, `tests` and `pyproject.toml` match the
+reviewed final source, except the documented public sanitisation/notices.
+
+The installed source import `3a1812d` was NOT a pristine upstream tree: it already
+contained seven Inkling/vLLM/SGLang interoperability files. The first recipe patch
+omitted those prerequisite changes and did not apply to official upstream. This
+revision replaces it with a complete diff, including the helper and regression
+tests, rather than just changing contexts. See [exact baseline delta](../songe/baseline-delta.md).
+The final reviewed implementation is `cf09cb8`; these two short identifiers are
+local provenance, **not upstream commits to fetch**. No raw private Git history
+is distributed.
 
 The public diff excludes `.gitignore` and private deployment documentation,
 changes personal example/test home paths to `/home/operator`, and adds explicit
 modification/Apache-2.0 notices. It removes the private document from the sdist
-include list. All other implementation changes come from that reviewed range.
+include list. The patch includes both the pre-existing interoperability delta
+and subsequent Qwen4 implementation, preserving the reviewed final source.
 [`patched-files.sha256`](../songe/patched-files.sha256) identifies public results.
 
 ## Install the reviewed source, not a moving package
@@ -38,7 +45,7 @@ export SONGE_SOURCE="$HOME/songe-qwen4-src"
 git clone https://github.com/sous-labs/songe.git "$SONGE_SOURCE"
 git -C "$SONGE_SOURCE" checkout --detach 1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e
 # If the object is unavailable or this check fails, STOP. Do not try latest,
-# use --reject, or claim the imported snapshot was verified against upstream.
+# use --reject, or silently substitute a moving upstream revision.
 git -C "$SONGE_SOURCE" apply --check "$RECIPE_DIR/songe/patches/qwen4-astra-alpha15.patch"
 git -C "$SONGE_SOURCE" apply "$RECIPE_DIR/songe/patches/qwen4-astra-alpha15.patch"
 (cd "$SONGE_SOURCE" && shasum -a 256 -c "$RECIPE_DIR/songe/patched-files.sha256")
@@ -177,15 +184,17 @@ is still PENDING; this is not a completed automatic-learning result.
 In a separately provisioned source-test environment, install pytest,
 pytest-asyncio, pytest-timeout, NumPy and safetensors; some meta-model tests also
 require compatible Torch/Transformers/PEFT. This is not the host proxy dependency
-set or a claim about the CUDA image. The snapshot lacks its configured CI plugin,
-so override pytest addopts:
+set or a claim about the CUDA image. Override upstream CI-plugin addopts for
+this standalone targeted invocation:
 
 ```bash
 cd "$SONGE_SOURCE"
 PYTHONPATH=src python -m pytest -o addopts='' --basetemp=.test-tmp tests/test_qwen4_astra.py
 ```
 
-The integration handoff reported 160 selected CPU passes; public recipe CI does
+The corrected official-upstream application passed 31 targeted Qwen4/Inkling/
+SGLang CPU tests in the existing source-test environment. The integration handoff
+separately reported 160 selected CPU passes; public recipe CI does
 not reproduce that source dependency environment. Three pre-existing generic
 Torch backend failures were reported on the unchanged snapshot (resume callback
 arity and a waiting fixture without iterations); do not count those as Qwen4 GPU

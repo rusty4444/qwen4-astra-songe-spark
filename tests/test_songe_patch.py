@@ -17,8 +17,12 @@ class SongePatchTests(unittest.TestCase):
         files = {line.split('\t')[2] for line in result.stdout.splitlines()}
         manifest = (ROOT / 'songe/patched-files.sha256').read_text().splitlines()
         self.assertEqual(files, {line.split('  ', 1)[1] for line in manifest})
-        self.assertEqual(len(files), 18)
+        self.assertEqual(len(files), 22)
         self.assertIn('src/songe/artifacts/storage.py', files)
+        self.assertTrue({'src/songe/models/inkling.py',
+                         'tests/test_inkling_vllm_adapter.py',
+                         'tests/test_vllm_sglang.py',
+                         'tests/test_vllm_sglang_admin.py'} <= files)
         self.assertTrue(all(p == 'pyproject.toml' or p.startswith(('src/', 'tests/'))
                             for p in files))
         for line in manifest:
@@ -41,7 +45,7 @@ class SongePatchTests(unittest.TestCase):
                                if line.startswith('+') and not line.startswith('+++'))
                 ast.parse(text, filename=name)
                 new_files[name] = text
-        self.assertEqual(len(new_files), 6)
+        self.assertEqual(len(new_files), 10)
         metadata = new_files['src/songe/models/qwen4.py']
         self.assertIn('framework="np"', metadata)
         self.assertNotRegex(metadata, r'^import torch|^from torch',)
@@ -64,7 +68,8 @@ class SongePatchTests(unittest.TestCase):
         self.assertIn('NOT Astra supervised NLL', text)
         self.assertIn('kind="base"', text)
         self.assertIn('https://github.com/sous-labs/songe', text)
-        self.assertIn('original upstream', text)
+        self.assertIn('actual official upstream', text)
+        self.assertIn('all 22 result hashes', text)
         training = (ROOT / 'docs/training.md').read_text()
         self.assertIn('not a reproduced build', training)
         self.assertIn('not supplied', training.replace('**', ''))

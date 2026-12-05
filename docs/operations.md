@@ -34,9 +34,11 @@ Populate `$QWEN4_HOME/models/qwen4-fp8-abliterated` with the target snapshot
 `slugger2333/Qwen4-35B-A3B-FP8-Abliterated` at
 `41c3a9479477acd87ee12abe0c6f113db1c97471`. Populate
 `$QWEN4_HOME/models/dflash2` from `RadixArk/Qwen4-35B-A3B-Dflash2`.
-Use a supported Hugging Face downloader, preserve snapshot symlink targets and
-licence files, and record the resolved draft commit (not supplied by this
-release). Do not rely on mutable latest revisions for a reproducibility claim.
+Pin the draft to `cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7`; the deployment
+verification matched all four downloaded files to the public pinned metadata.
+See [draft provenance](draft-provenance.md) for exact hashes/sizes and the remaining
+licence caveat. Use a supported Hugging Face downloader, preserve snapshot
+symlink targets and any licence files. Do not rely on mutable latest revisions.
 Place the validated seed serving adapter at `ASTRA_ADAPTER_DIR`; no adapter is
 bundled. See training.md for generating one and for recovered training build inputs and remaining gaps. Keep seed and mutable current/candidate adapters in separate paths.
 

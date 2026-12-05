@@ -75,7 +75,7 @@ requirements. It is not an installation instruction or a supported runtime mode.
 |---|---|
 | Target | `slugger2333/Qwen4-35B-A3B-FP8-Abliterated` |
 | Target revision | `41c3a9479477acd87ee12abe0c6f113db1c97471` |
-| Draft | `RadixArk/Qwen4-35B-A3B-Dflash2` (draft revision not captured here; pin and record before reproduction) |
+| Draft | `RadixArk/Qwen4-35B-A3B-Dflash2` at `cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7` ([verified provenance](docs/draft-provenance.md); explicit licence still absent) |
 | Serving image | `lmsysorg/sglang@sha256:a574b8c4d271459718a64f9dacd5ba373fcd4e75ee99770abeab4203557eccbd` |
 | Training environment | Transformers 5.26 native FP8 autograd + PEFT, `experts_implementation="grouped_mm"` |
 | Local training image ID | `sha256:8c4b3e1da4014f50c215606b207f3a5025963e0ef78c8db1224248f09381732a` (local build; recovered historical Dockerfiles, rebuild unverified) |

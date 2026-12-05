@@ -13,7 +13,10 @@ Attribution and modifications:
   (Apache-2.0), installed alpha15 source snapshot identified as
   1183d42f0e4d817b5e5df4d4a2a47b4263fdf37e. The source patch under songe/
   modifies the backend, scheduling, seed routing, bootstrap, metadata export,
-  library admission, project extra and tests for Qwen4 FP8/Astra. Modified files
+  library admission, project extra and tests for Qwen4 FP8/Astra. It also includes
+  pre-existing installed-fork Inkling adapter conversion/targeting and SGLang
+  routing/admin interoperability plus their regression tests, needed to recreate
+  the reviewed final source from official upstream. Modified files
   carry prominent notices. Private deployment docs/history are excluded.
   Preserve upstream LICENSE and attribution when applying/distributing it.
 - Transformers and PEFT contributors (Hugging Face), PyTorch contributors,
