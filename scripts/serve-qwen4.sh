@@ -7,9 +7,17 @@ ASTRA_ADAPTER_DIR=${ASTRA_ADAPTER_DIR:-"$HOME/qwen4-astra-distill/serving-adapte
 LORA_OVERLAY=${LORA_OVERLAY:-"$HOME/qwen4-astra-distill/lora-overlay"}
 MEM_FRACTION=${MEM_FRACTION:-0.62}
 : "${QWEN4_HOME:?}" "${SONGE_DATA_DIR:?}" "${ASTRA_ADAPTER_DIR:?}"
-[[ -f "$ASTRA_ADAPTER_DIR/adapter_model.safetensors" ]]
-[[ -f "$LORA_OVERLAY/sitecustomize.py" ]]
-[[ -s "$SONGE_DATA_DIR/upstream-admin-key" ]]
+# Say which prerequisite is missing; a bare [[ ]] under set -e exits 1 silently,
+# leaving nothing in the service log.
+require_file() {
+  if [[ ! -s "$1" ]]; then
+    printf 'Missing or empty prerequisite: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+require_file "$ASTRA_ADAPTER_DIR/adapter_model.safetensors"
+require_file "$LORA_OVERLAY/sitecustomize.py"
+require_file "$SONGE_DATA_DIR/upstream-admin-key"
 # Never put the credential in argv or in the published recipe.
 SGLANG_ADMIN_API_KEY=$(< "$SONGE_DATA_DIR/upstream-admin-key")
 export SGLANG_ADMIN_API_KEY
